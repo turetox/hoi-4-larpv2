@@ -1,0 +1,6 @@
+{
+  "name": "Atlante Politico Mondiale — 1WW, 2WW ed Era Moderna",
+  "description": "Archivio storico-politico comparato sulla politica mondiale e di tutti gli stati sovrani nella Prima Guerra Mondiale, Seconda Guerra Mondiale ed Era Moderna, con analisi dettagliata di ideologie, partiti, esponenti e repository documentale Markdown.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
