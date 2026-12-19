@@ -18,6 +18,7 @@ import {
   StateRecord,
 } from '../data/types';
 import { generateStateMarkdown } from '../lib/atlasEngine';
+import { NationFlag } from './game/NationFlag';
 
 interface StateDossierViewProps {
   state: StateRecord;
@@ -297,9 +298,18 @@ export function StateDossierView({
           </span>
         </div>
 
-        <h1 className="mt-3 font-serif text-4xl font-semibold text-[#111315] sm:text-5xl">
-          {state.name}
-        </h1>
+        <div className="mt-3 flex items-center gap-4">
+          <NationFlag
+            slug={state.slug}
+            isoCode={state.isoCode}
+            era={activeEra}
+            size="md"
+            title={state.name}
+          />
+          <h1 className="font-serif text-4xl font-semibold text-[#111315] sm:text-5xl">
+            {state.name}
+          </h1>
+        </div>
         <p className="mt-1 font-serif text-lg italic text-[#4A4F55]">{state.officialName}</p>
         <p className="mt-4 max-w-3xl text-base leading-relaxed text-[#2B2F34]">{state.overview}</p>
       </header>

@@ -10,6 +10,7 @@ import {
   StateRecord,
 } from '../data/types';
 import { filterStates } from '../lib/atlasEngine';
+import { NationFlag } from './game/NationFlag';
 
 interface StatesAtlasViewProps {
   allStates: StateRecord[];
@@ -310,16 +311,25 @@ export function StatesAtlasView({
               >
                 <div>
                   <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0 text-xs text-[#696E77]">
-                      <span>{REGION_LABELS[state.region]}</span>
-                      <span aria-hidden="true"> · </span>
-                      <span className="font-mono tabular-nums">{state.isoCode}</span>
-                      {state.depthTier === 'monografia' && (
-                        <>
-                          <span aria-hidden="true"> · </span>
-                          <span className="font-medium text-[#7A5628]">Monografia</span>
-                        </>
-                      )}
+                    <div className="flex min-w-0 items-center gap-2 text-xs text-[#696E77]">
+                      <NationFlag
+                        slug={state.slug}
+                        isoCode={state.isoCode}
+                        era={era}
+                        size="xs"
+                        title={state.name}
+                      />
+                      <span className="truncate">
+                        <span>{REGION_LABELS[state.region]}</span>
+                        <span aria-hidden="true"> · </span>
+                        <span className="font-mono tabular-nums">{state.isoCode}</span>
+                        {state.depthTier === 'monografia' && (
+                          <>
+                            <span aria-hidden="true"> · </span>
+                            <span className="font-medium text-[#7A5628]">Monografia</span>
+                          </>
+                        )}
+                      </span>
                     </div>
 
                     <button

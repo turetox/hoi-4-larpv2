@@ -1,0 +1,392 @@
+import { useState } from 'react';
+import { AlertTriangle, Handshake, ShieldAlert, Swords, X } from 'lucide-react';
+import { IDEOLOGY_FAMILY_LABELS, REGION_LABELS } from '../../data/types';
+import {
+  CampaignState,
+  IDEOLOGY_COLORS,
+  POSITIONING_LABELS,
+  POWER_TIER_LABELS,
+  UltimatumDemandType,
+} from '../../game/gameTypes';
+import {
+  calculateUltimatumAcceptance,
+  calculateWarJustification,
+  formatManpower,
+  isAtWarWith,
+} from '../../game/gameEngine';
+import { getTerritorialPositioning } from '../../game/worldGeoData';
+import { getSubIdeologySpec, MACRO_GROUP_META } from '../../game/ideologySystem';
+import { NationFlag } from './NationFlag';
+
+interface DiplomacyInspectorProps {
+  campaign: CampaignState;
+  targetSlug: string;
+  onStartJustification: (targetSlug: string) => void;
+  onDeclareWar: (targetSlug: string) => void;
+  onSendUltimatum: (targetSlug: string, demandType: UltimatumDemandType) => void;
+  onImproveRelations: (targetSlug: string) => void;
+  onClose: () => void;
+}
+
+const DEMAND_OPTIONS: { id: UltimatumDemandType; label: string; cost: number }[] = [
+  { id: 'territorio', label: 'Cessione Territoriale', cost: 40 },
+  { id: 'cambio_regime', label: 'Cambio di Regime', cost: 55 },
+  { id: 'annessione', label: 'Annessione Totale', cost: 75 },
+];
+
+export function DiplomacyInspector({
+  campaign,
+  targetSlug,
+  onStartJustification,
+  onDeclareWar,
+  onSendUltimatum,
+  onImproveRelations,
+  onClose,
+}: DiplomacyInspectorProps) {
+  const [demandType, setDemandType] = useState<UltimatumDemandType>('territorio');
+
+  const player = campaign.nations[campaign.playerSlug];
+  const target = campaign.nations[targetSlug];
+  if (!target) return null;
+
+  const isSelf = target.slug === player.slug;
+  const atWar = isAtWarWith(campaign, player.slug, target.slug);
+  const positioning = getTerritorialPositioning(player, target);
+  const justEstimate = calculateWarJustification(player, target);
+  const activeJust = player.justificationsSent.find((j) => j.targetSlug === target.slug);
+  const casusDays = player.casusBelliTargets[target.slug] ?? 0;
+  const canDeclareNow =
+    !isSelf &&
+    !target.annexedBy &&
+    !atWar &&
+    (activeJust?.status === 'ready' || casusDays > 0);
+
+  const ultimatumEst = calculateUltimatumAcceptance(player, target, demandType);
+  const pendingUlt = campaign.ultimatums.find(
+    (u) => u.senderSlug === player.slug && u.targetSlug === target.slug && u.status === 'pending'
+  );
+  const demandCost = DEMAND_OPTIONS.find((d) => d.id === demandType)?.cost ?? 40;
+
+  return (
+    <aside
+      aria-label={`Diplomazia con ${target.name}`}
+      className="flex h-full w-full flex-col overflow-y-auto border-l border-[#2B3B4E] bg-[#0F1722] text-[#EEF1F5] sm:w-[390px]"
+    >
+      {/* Header */}
+      <div className="flex items-start justify-between gap-3 border-b border-[#243447] p-4">
+        <div className="flex min-w-0 items-start gap-2.5">
+          <NationFlag
+            flag={target.customFlag}
+            slug={target.slug}
+            isoCode={target.isoCode}
+            era={campaign.era}
+            size="md"
+            title={target.name}
+            className="mt-1"
+          />
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 text-[11px] text-[#94A5B8]">
+              <span>{target.isoCode}</span>
+              <span aria-hidden="true">·</span>
+              <span>{REGION_LABELS[target.region]}</span>
+              <span aria-hidden="true">·</span>
+              <span>{POWER_TIER_LABELS[target.powerTier]}</span>
+            </div>
+            <h2 className="mt-0.5 truncate font-serif text-2xl font-semibold text-[#F6F3EC]">
+              {target.name}
+            </h2>
+            <p className="truncate text-xs text-[#A8B6C6]">
+              {target.stateTitle} · {target.leaderName}
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Chiudi ispettore diplomatico"
+          className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center border border-[#2B3B4E] bg-[#141E2B] text-[#CBD5E1] hover:text-white"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+
+      {/* Key Stats */}
+      <div className="grid grid-cols-3 gap-2 border-b border-[#223041] bg-[#121C29] px-4 py-3 text-xs">
+        <div>
+          <span className="block text-[10px] uppercase text-[#8293A6]">Potenza</span>
+          <span className="font-mono text-base font-semibold text-[#E5C068] tabular-nums">
+            {target.powerScore}/100
+          </span>
+        </div>
+        <div>
+          <span className="block text-[10px] uppercase text-[#8293A6]">Divisioni</span>
+          <span className="font-mono text-base font-semibold text-[#EEF1F5] tabular-nums">
+            {target.divisions}
+          </span>
+        </div>
+        <div>
+          <span className="block text-[10px] uppercase text-[#8293A6]">Popolazione</span>
+          <span className="font-mono text-base font-semibold text-[#EEF1F5] tabular-nums">
+            {formatManpower(target.population)}
+          </span>
+        </div>
+      </div>
+
+      {/* Ideology & Positioning */}
+      <div className="border-b border-[#223041] px-4 py-3 text-xs space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[#8E9FAD]">Dottrina &amp; Ideologia</span>
+          <span className="flex items-center gap-1.5 font-medium text-[#EEF1F5]">
+            <span
+              className="inline-block h-2.5 w-2.5 shrink-0"
+              style={{ backgroundColor: getSubIdeologySpec(target.subIdeology).color }}
+            />
+            <span className="truncate">
+              {getSubIdeologySpec(target.subIdeology).name}
+            </span>
+          </span>
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[#8E9FAD]">Blocco ideologico</span>
+          <span className="font-medium text-[#C8D4E2]">
+            {MACRO_GROUP_META[getSubIdeologySpec(target.subIdeology).macroGroup].label}
+          </span>
+        </div>
+        {(target.puppetOf || target.puppetOverlordName) && (
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[#8E9FAD]">Stato Fantoccio di</span>
+            <span className="font-semibold text-[#7DD3FC]">
+              {(target.puppetOf && campaign.nations[target.puppetOf]?.name) ||
+                target.puppetOverlordName ||
+                target.puppetOf}
+              {target.puppetOf && !campaign.nations[target.puppetOf] ? ' (fuori teatro)' : ''}
+            </span>
+          </div>
+        )}
+        {!isSelf && (
+          <>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[#8E9FAD]">Posizionamento</span>
+              <span className="font-medium text-[#DCE4EE]">{POSITIONING_LABELS[positioning]}</span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[#8E9FAD]">Relazioni con te</span>
+              <span
+                className={`font-mono font-semibold tabular-nums ${
+                  target.relationsWithPlayer >= 20
+                    ? 'text-[#34D399]'
+                    : target.relationsWithPlayer <= -20
+                      ? 'text-[#F87171]'
+                      : 'text-[#CBD5E1]'
+                }`}
+              >
+                {target.relationsWithPlayer > 0 ? '+' : ''}
+                {target.relationsWithPlayer}
+              </span>
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* Status Notice if Self / Annexed / At War */}
+      {isSelf ? (
+        <div className="p-4 text-xs text-[#A5B4C5]">
+          Questa è la tua nazione. Seleziona qualsiasi altra nazione sulla mappa per avviare
+          giustificazioni di guerra, ultimatum o missioni diplomatiche.
+        </div>
+      ) : target.annexedBy ? (
+        <div className="p-4 text-xs text-[#E5C068]">
+          Territorio già annesso da{' '}
+          <strong>{campaign.nations[target.annexedBy]?.name ?? target.annexedBy}</strong>.
+        </div>
+      ) : (
+        <div className="flex flex-1 flex-col divide-y divide-[#223041]">
+          {/* SECTION 1: War Justification & Declaration */}
+          <div className="p-4">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="flex items-center gap-1.5 text-sm font-semibold text-[#F6F3EC]">
+                <Swords className="h-4 w-4 text-[#F87171]" />
+                Giustificazione &amp; Guerra
+              </h3>
+              <span className="font-mono text-xs text-[#E5C068] tabular-nums">
+                {justEstimate.daysTotal} giorni · {justEstimate.ppCost} PP
+              </span>
+            </div>
+
+            {target.puppetOf && campaign.nations[target.puppetOf] && target.puppetOf !== player.slug && (
+              <div className="mt-2 border border-[#2B4E6B] bg-[#0D1E2E] px-2.5 py-1.5 text-[11px] text-[#93C5FD]">
+                Attenzione: attaccare {target.name} farà intervenire automaticamente il suo signore{' '}
+                <strong>{campaign.nations[target.puppetOf].name}</strong> in guerra.
+              </div>
+            )}
+
+            {/* Transparent 4-Factor Justification Formula Breakdown */}
+            <div className="mt-2.5 border border-[#223143] bg-[#0B121B] p-2.5 text-[11px]">
+              <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#7F91A5]">
+                Calcolo giorni di giustificazione
+              </span>
+              <ul className="mt-1.5 space-y-1">
+                {justEstimate.breakdown.map((b) => (
+                  <li key={b.label} className="flex items-baseline justify-between gap-2">
+                    <span className="text-[#B8C4D2]">
+                      {b.label}{' '}
+                      <span className="text-[#7E8F9F]">({b.detail})</span>
+                    </span>
+                    <span
+                      className={`shrink-0 font-mono tabular-nums ${
+                        b.daysDelta < 0 ? 'text-[#34D399]' : b.daysDelta > 0 ? 'text-[#FCA5A5]' : 'text-[#CBD5E1]'
+                      }`}
+                    >
+                      {b.daysDelta > 0 ? `+${b.daysDelta}g` : `${b.daysDelta}g`}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div className="mt-3 space-y-2">
+              {atWar ? (
+                <div className="border border-[#991B1B] bg-[#261418] px-3 py-2 text-center text-xs font-semibold text-[#FCA5A5]">
+                  Siete attualmente in guerra aperta!
+                </div>
+              ) : canDeclareNow ? (
+                <button
+                  type="button"
+                  onClick={() => onDeclareWar(target.slug)}
+                  className="min-h-[42px] w-full cursor-pointer border border-[#F87171] bg-[#B91C1C] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#DC2626]"
+                >
+                  Dichiara Guerra a {target.name} (Casus Belli pronto)
+                </button>
+              ) : activeJust ? (
+                <div className="border border-[#C89B3C] bg-[#211C10] px-3 py-2.5 text-xs">
+                  <div className="flex items-center justify-between text-[#F5D57A]">
+                    <span>Giustificazione in corso...</span>
+                    <span className="font-mono tabular-nums">
+                      -{activeJust.daysRemaining} giorni
+                    </span>
+                  </div>
+                  <div className="mt-1.5 h-1.5 w-full bg-[#0A111A]">
+                    <div
+                      className="h-full bg-[#C89B3C]"
+                      style={{
+                        width: `${Math.min(100, ((activeJust.daysTotal - activeJust.daysRemaining) / activeJust.daysTotal) * 100)}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={player.politicalPower < justEstimate.ppCost}
+                  onClick={() => onStartJustification(target.slug)}
+                  className={`min-h-[40px] w-full px-4 py-2 text-xs font-semibold transition-colors ${
+                    player.politicalPower >= justEstimate.ppCost
+                      ? 'cursor-pointer border border-[#DFB963] bg-[#C89B3C] text-[#0C1219] hover:bg-[#D9AE52]'
+                      : 'cursor-not-allowed border border-[#243447] bg-[#16202D] text-[#6B7B8E]'
+                  }`}
+                >
+                  Giustifica Guerra ({justEstimate.daysTotal}g · {justEstimate.ppCost} PP)
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* SECTION 2: Ultimatum (Player -> CPU) */}
+          {!atWar && (
+            <div className="p-4">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="flex items-center gap-1.5 text-sm font-semibold text-[#F6F3EC]">
+                  <ShieldAlert className="h-4 w-4 text-[#E5C068]" />
+                  Invia Ultimatum alla CPU
+                </h3>
+                <span className="font-mono text-xs text-[#7DD3FC] tabular-nums">
+                  Accettazione: {ultimatumEst.chance}%
+                </span>
+              </div>
+              <p className="mt-1 text-[11px] text-[#95A6B8]">
+                Se la CPU accetta ottieni la richiesta senza combattere; se rifiuta ricevi un Casus
+                Belli immediato.
+              </p>
+
+              <div className="mt-2.5 grid grid-cols-3 gap-1">
+                {DEMAND_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setDemandType(opt.id)}
+                    className={`min-h-[36px] cursor-pointer border px-2 py-1 text-[11px] font-medium transition-colors ${
+                      demandType === opt.id
+                        ? 'border-[#C89B3C] bg-[#1E2B3D] text-[#F5D57A]'
+                        : 'border-[#233245] bg-[#111A25] text-[#9FB0C2] hover:text-white'
+                    }`}
+                  >
+                    <span className="block truncate">{opt.label}</span>
+                    <span className="font-mono text-[10px] text-[#8E9FAD]">{opt.cost} PP</span>
+                  </button>
+                ))}
+              </div>
+
+              <ul className="mt-2 space-y-0.5 border border-[#1E2C3C] bg-[#0B121B] p-2 text-[11px]">
+                {ultimatumEst.factors.map((f) => (
+                  <li key={f.label} className="flex items-center justify-between gap-2">
+                    <span className="truncate text-[#A5B4C5]">{f.label}</span>
+                    <span
+                      className={`shrink-0 font-mono tabular-nums ${
+                        f.impact > 0 ? 'text-[#34D399]' : 'text-[#FCA5A5]'
+                      }`}
+                    >
+                      {f.impact > 0 ? `+${f.impact}%` : `${f.impact}%`}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+
+              <div className="mt-3">
+                {pendingUlt ? (
+                  <div className="flex items-center gap-2 border border-[#C89B3C] bg-[#211C10] px-3 py-2 text-xs text-[#F5D57A]">
+                    <AlertTriangle className="h-4 w-4 shrink-0" />
+                    <span>
+                      Ultimatum in attesa di risposta ({pendingUlt.daysRemaining}g)...
+                    </span>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={player.politicalPower < demandCost}
+                    onClick={() => onSendUltimatum(target.slug, demandType)}
+                    className={`min-h-[40px] w-full px-4 py-2 text-xs font-semibold transition-colors ${
+                      player.politicalPower >= demandCost
+                        ? 'cursor-pointer border border-[#E5C068] bg-[#243447] text-[#F5D57A] hover:bg-[#2F435B]'
+                        : 'cursor-not-allowed border border-[#243447] bg-[#141E2B] text-[#6B7B8E]'
+                    }`}
+                  >
+                    Invia Ultimatum ({demandCost} PP · {ultimatumEst.chance}% acc.)
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* SECTION 3: Diplomatic Relations */}
+          {!atWar && (
+            <div className="p-4">
+              <button
+                type="button"
+                disabled={player.politicalPower < 25}
+                onClick={() => onImproveRelations(target.slug)}
+                className={`flex min-h-[38px] w-full items-center justify-center gap-2 border px-3 py-2 text-xs font-medium transition-colors ${
+                  player.politicalPower >= 25
+                    ? 'cursor-pointer border-[#2E4259] bg-[#14202E] text-[#DCE4EE] hover:border-[#34D399]'
+                    : 'cursor-not-allowed border-[#202D3C] bg-[#101822] text-[#607083]'
+                }`}
+              >
+                <Handshake className="h-3.5 w-3.5 text-[#34D399]" />
+                <span>Migliora Relazioni (+22 · 25 PP)</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </aside>
+  );
+}

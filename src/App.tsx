@@ -4,6 +4,7 @@ import { EraId, IdeologyFamily, RegionId } from './data/types';
 import { validateDatasetIntegrity } from './lib/atlasEngine';
 import { CompareView } from './components/CompareView';
 import { GlobalPoliticsView } from './components/GlobalPoliticsView';
+import { GrandStrategyGame } from './components/game/GrandStrategyGame';
 import { IdeologiesView } from './components/IdeologiesView';
 import { RepositoryArchiveView } from './components/RepositoryArchiveView';
 import { StateDossierView } from './components/StateDossierView';
@@ -33,6 +34,14 @@ function loadInitialBookmarks(): string[] {
 }
 
 export default function App() {
+  const [appMode, setAppMode] = useState<'game' | 'atlas'>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('view') === 'atlas') return 'atlas';
+    }
+    return 'game';
+  });
+
   const [activeTab, setActiveTab] = useState<ActiveTab>('world');
   const [selectedEra, setSelectedEra] = useState<EraId>('modern');
   const [selectedStateSlug, setSelectedStateSlug] = useState<string | null>(null);
@@ -101,15 +110,6 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleQuickSearchClick = () => {
-    setSelectedStateSlug(null);
-    setActiveTab('states');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-    window.setTimeout(() => {
-      searchInputRef.current?.focus();
-    }, 120);
-  };
-
   const handleCompareWith = (slug: string) => {
     setCompareLeft(slug);
     setCompareRight(slug === 'germania' ? 'francia' : 'germania');
@@ -118,6 +118,18 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  if (appMode === 'game') {
+    return (
+      <GrandStrategyGame
+        allStates={ALL_STATES}
+        onOpenAtlas={() => {
+          setAppMode('atlas');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+      />
+    );
+  }
+
   const selectedState = selectedStateSlug ? STATES_BY_SLUG[selectedStateSlug] : null;
 
   return (
@@ -125,7 +137,7 @@ export default function App() {
       <TopBar
         activeTab={activeTab}
         onNavigate={handleNavigate}
-        onQuickSearchClick={handleQuickSearchClick}
+        onQuickSearchClick={() => setAppMode('game')}
       />
 
       <main className="flex-1">

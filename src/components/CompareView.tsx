@@ -9,6 +9,7 @@ import {
   StateRecord,
 } from '../data/types';
 import { compareStates } from '../lib/atlasEngine';
+import { NationFlag } from './game/NationFlag';
 
 interface CompareViewProps {
   allStates: StateRecord[];
@@ -209,15 +210,25 @@ export function CompareView({
                     className="flex flex-col border border-[#E2E0DA] bg-white p-6"
                   >
                     <div className="flex items-baseline justify-between gap-2 border-b border-[#E2E0DA] pb-3">
-                      <div>
-                        <p className="text-xs text-[#696E77]">
-                          {REGION_LABELS[state.region]} ·{' '}
-                          <span className="font-mono">{state.isoCode}</span>
-                        </p>
-                        <h3 className="mt-1 font-serif text-2xl font-semibold text-[#111315]">
-                          {state.name}
-                        </h3>
-                        <p className="text-xs font-medium text-[#7A5628]">{dossier.stateTitle}</p>
+                      <div className="flex items-start gap-3">
+                        <NationFlag
+                          slug={state.slug}
+                          isoCode={state.isoCode}
+                          era={eraId}
+                          size="sm"
+                          title={state.name}
+                          className="mt-1"
+                        />
+                        <div>
+                          <p className="text-xs text-[#696E77]">
+                            {REGION_LABELS[state.region]} ·{' '}
+                            <span className="font-mono">{state.isoCode}</span>
+                          </p>
+                          <h3 className="mt-1 font-serif text-2xl font-semibold text-[#111315]">
+                            {state.name}
+                          </h3>
+                          <p className="text-xs font-medium text-[#7A5628]">{dossier.stateTitle}</p>
+                        </div>
                       </div>
                       <button
                         type="button"

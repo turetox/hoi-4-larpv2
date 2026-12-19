@@ -69,7 +69,7 @@ export function TopBar({ activeTab, onNavigate, onQuickSearchClick }: TopBarProp
             onClick={onQuickSearchClick}
             className="hidden cursor-pointer whitespace-nowrap shrink-0 bg-[#1D3B6E] px-4 py-2 text-xs font-medium tracking-wide text-white transition-colors duration-150 hover:bg-[#142A50] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1D3B6E] sm:inline-flex"
           >
-            Esplora 197 Stati
+            Gioca Strategia
           </button>
 
           <button
@@ -118,7 +118,7 @@ export function TopBar({ activeTab, onNavigate, onQuickSearchClick }: TopBarProp
                 }}
                 className="min-h-[44px] w-full cursor-pointer bg-[#1D3B6E] px-4 py-2.5 text-center text-sm font-medium text-white"
               >
-                Esplora 197 Stati
+                Gioca Strategia
               </button>
             </div>
           </div>
