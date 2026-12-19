@@ -7,7 +7,7 @@ export const GLOBAL_ERAS: Record<'ww1' | 'ww2' | 'modern', GlobalEraEssay> = {
     title: 'La Politica Mondiale nella Prima Guerra Mondiale',
     years: '1914–1918',
     subtitle: 'Crisi del concerto europeo, dissoluzione dei quattro imperi continentali e frattura ideologica del Novecento',
-    imagePath: '/src/assets/images/era_ww1_archive_1797500090397.jpg',
+    imagePath: './src/assets/images/era_ww1_archive_1797500090397.jpg',
     imageCaption: 'Fig. 1 — Documentazione diplomatica, cartografia dei confini e archivi dei trattati del periodo 1914–1918.',
     leadParagraph:
       'Tra il luglio 1914 e il novembre 1918 il sistema internazionale costruito nel XIX secolo subì una trasformazione strutturale irreversibile. Secondo la storiografia consolidata (Encyclopædia Britannica; Christopher Clark; Eric Hobsbawm), il conflitto contrappose inizialmente blocchi di potenze imperiali — la Triplice Intesa e gli Imperi Centrali — ma finì per ridefinire la legittimità stessa dello Stato, accelerando il passaggio dalle monarchie dinastiche e dai regimi liberal-censitari alla politica di massa, al suffragio universale e allo scontro fra ideologie universaliste.',
@@ -110,7 +110,7 @@ export const GLOBAL_ERAS: Record<'ww1' | 'ww2' | 'modern', GlobalEraEssay> = {
     title: 'La Politica Mondiale nella Seconda Guerra Mondiale',
     years: '1939–1945',
     subtitle: 'Scontro globale tra democrazie liberali, comunismo sovietico e regimi fascisti, nazionalsocialisti e militaristi',
-    imagePath: '/src/assets/images/era_ww2_archive_1797500091367.jpg',
+    imagePath: './src/assets/images/era_ww2_archive_1797500091367.jpg',
     imageCaption: 'Fig. 2 — Cartografia strategica continentale e volumi archivistici della geopolitica 1939–1945.',
     leadParagraph:
       'A differenza del primo conflitto mondiale, la Seconda Guerra Mondiale fu in modo esplicito una guerra ideologica totale su scala planetaria. Come documentato dalla storiografia internazionale (Antony Beevor; Ian Kershaw; Richard Overy; Enciclopedia Treccani), il conflitto intrecciò tre grandi visioni antagoniste dell’ordine politico: le democrazie costituzionali occidentali, il totalitarismo nazionalsocialista, fascista e imperial-militarista dell’Asse, e il socialismo di Stato staliniano dell’Unione Sovietica, temporaneamente alleato con le potenze democratiche nella Grande Alleanza antifascista.',
@@ -213,7 +213,7 @@ export const GLOBAL_ERAS: Record<'ww1' | 'ww2' | 'modern', GlobalEraEssay> = {
     title: 'La Politica Mondiale nell’Era Moderna e Contemporanea',
     years: '1945–2026',
     subtitle: 'Dalla Guerra Fredda e decolonizzazione all’ordine multipolare, integrazione regionale e riallineamenti ideologici del XXI secolo',
-    imagePath: '/src/assets/images/era_modern_assembly_1797500090693.jpg',
+    imagePath: './src/assets/images/era_modern_assembly_1797500090693.jpg',
     imageCaption: 'Fig. 3 — Architettura istituzionale contemporanea e sedi del multilateralismo politico del XXI secolo.',
     leadParagraph:
       'L’architettura politica moderna si è formata attraverso tre grandi cicli storici analizzati dalla politologia internazionale (ONU, IISS, V-Dem Institute, Enciclopedia Treccani): il bipolarismo della Guerra Fredda e la decolonizzazione di Asia e Africa (1945–1991), la fase di globalizzazione liberale e allargamento multilaterale post-sovietica (1991–2008), e l’attuale sistema multipolare segnato da competizione strategica tra grandi potenze, ascesa del Sud Globale, transizione climatica e tecnologica, e profonda trasformazione dei sistemi partitici interni.',

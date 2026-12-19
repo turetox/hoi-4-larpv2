@@ -74,7 +74,7 @@ export function GlobalPoliticsView({
 
         <div className="lg:col-span-6">
           <ArchivalImage
-            src="/src/assets/images/hero_atlas_cartography_1797500090506.jpg"
+            src="./src/assets/images/hero_atlas_cartography_1797500090506.jpg"
             alt="Cartografia geopolitica storica e volumi archivistici sulla diplomazia internazionale"
             caption="Tavola d’apertura — Cartografia politica comparata dei confini e degli equilibri internazionali dal 1914 al 2026."
             fallbackTitle="Atlante Politico Mondiale"

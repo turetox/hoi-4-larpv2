@@ -185,7 +185,7 @@ export function GameTitleScreen({
       {/* Bespoke generated key art backdrop */}
       <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
         <img
-          src="/src/assets/images/war_room_title_bg_1797505782549.jpg"
+          src="./src/assets/images/war_room_title_bg_1797505782549.jpg"
           alt=""
           aria-hidden="true"
           referrerPolicy="no-referrer"
