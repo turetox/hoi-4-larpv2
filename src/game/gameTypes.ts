@@ -91,6 +91,19 @@ export const PP_COSTS = {
   buildNavalShips: 45,
   navalInvasionLaunch: 30,
   coastalBombardment: 20,
+  puppetClaimAutonomy: 45,
+  puppetRefuseTribute: 35,
+  puppetRaiseMilitia: 50,
+  puppetRequestIndependence: 85,
+  overlordDemandTribute: 30,
+  overlordLevyDivisions: 45,
+  overlordReduceAutonomy: 50,
+  overlordGrantAutonomy: 25,
+  overlordAlignIdeology: 55,
+  overlordAnnexPuppet: 110,
+  overlordReleasePuppet: 20,
+  fabricateBorderClaim: 55,
+  demandClaimedTerritories: 45,
 } as const;
 
 export type PowerTier =
@@ -115,7 +128,7 @@ export type ConscriptionLawId =
   | 'all_adults_serve'
   | 'scraping_the_barrel';
 
-export type FocusCategory = 'political' | 'industrial';
+export type FocusCategory = 'political' | 'industrial' | 'freedom';
 
 export type TechDomain = 'military' | 'industrial' | 'scientific';
 
@@ -131,7 +144,43 @@ export type PoliticalActionType =
   | 'regime_transition'
   | 'improve_relations';
 
-export type MapLensMode = 'political' | 'terrain' | 'ideology' | 'strength';
+export type AutonomyTier =
+  | 'stato_integrato'
+  | 'protettorato'
+  | 'stato_fantoccio'
+  | 'dominio_autonomo';
+
+export type PuppetTributeLevel = 'basso' | 'normale' | 'pesante';
+
+export type PuppetSubjectActionType =
+  | 'claim_autonomy'
+  | 'refuse_tribute'
+  | 'raise_liberation_militia'
+  | 'request_independence'
+  | 'war_of_liberation';
+
+export type OverlordPuppetActionType =
+  | 'demand_tribute'
+  | 'levy_divisions'
+  | 'reduce_autonomy'
+  | 'grant_autonomy'
+  | 'align_ideology'
+  | 'annex_puppet'
+  | 'release_puppet';
+
+export type ClaimSource = 'historical' | 'focus' | 'fabricated';
+
+export interface TerritorialClaim {
+  id: string;
+  claimantSlug: string;
+  provinceId: string;
+  regionName: string;
+  source: ClaimSource;
+  reason: string;
+  createdDay: number;
+}
+
+export type MapLensMode = 'political' | 'terrain' | 'ideology' | 'strength' | 'claims';
 
 export type TerrainType =
   | 'pianura'
@@ -184,10 +233,16 @@ export interface FocusEffect {
   manpowerRateBonus?: number; // e.g. 0.015 = +1.5%
   justificationSpeedBonus?: number; // e.g. 0.15 = -15% days
   militaryAttackBonus?: number; // e.g. 0.08
+  militaryDefenseBonus?: number; // e.g. 0.08
   freeDivisions?: number;
   navalShips?: number;
   navalDockyards?: number;
   navalAttackBonus?: number;
+  autonomyDelta?: number; // positive moves puppet toward freedom (+20), negative tightens control
+  declareIndependence?: boolean; // frees a puppet peacefully or opens war of liberation
+  grantHistoricalClaims?: boolean; // activates curated historical partial-region claims
+  grantBorderClaimsCount?: number; // grants territorial claims on N neighboring border sub-tiles
+  puppetLoyaltyBonus?: number; // lowers autonomy of all owned puppets
 }
 
 export interface FocusNode {
@@ -217,6 +272,7 @@ export interface TechEffect {
   manpowerEfficiency?: number; // reduces casualties
   justificationSpeed?: number;
   stabilityBonus?: number;
+  navalAttackBonus?: number;
 }
 
 export type TechIconType =
@@ -535,6 +591,9 @@ export interface NationRuntimeState {
   annexedBy: string | null;
   puppetOf: string | null;
   puppetOverlordName?: string | null;
+  autonomyScore?: number; // 0 (integrato) .. 100 (sovrano / pronto all'indipendenza)
+  tributeLevel?: PuppetTributeLevel;
+  refusingTribute?: boolean;
   relationsWithPlayer: number; // -100..+100
   justificationsSent: WarJustification[];
   casusBelliTargets: Record<string, number>; // targetSlug -> remaining days
@@ -665,6 +724,7 @@ export interface CampaignState {
   playerFocusTree: FocusNode[];
   techTree: TechNode[];
   wars: ActiveWar[];
+  claims: TerritorialClaim[];
   ultimatums: Ultimatum[];
   pendingIncomingUltimatum: Ultimatum | null;
   activeStoryEvent: IdeologyStoryEvent | null;

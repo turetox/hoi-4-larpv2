@@ -12,6 +12,7 @@ import {
   canLaunchNavalInvasion,
   canResearchTech,
   cancelResearch,
+  cedeClaimedTerritories,
   changeConscriptionLaw,
   coastalNavalBombardment,
   computeDailyPoliticalPowerGain,
@@ -21,22 +22,30 @@ import {
   createNewCampaign,
   createTutorialCampaign,
   declareWar,
+  demandClaimedTerritories,
   estimatePathMarchDays,
   evaluateFormableEmpiresForPlayer,
   evaluateTutorialProgress,
+  fabricateBorderClaim,
   finalizePeaceConference,
   findNearestPlayerArmyForProvince,
   findProvincePath,
   formHistoricalEmpire,
+  getActiveClaimsAgainst,
+  getActiveClaimsHeldBy,
   getHistoricalEmpireById,
   getIdeologyStoryOverview,
   getNationCoastalProvinces,
+  getOwnedPuppets,
   HISTORICAL_EMPIRES,
+  isAtWarWith,
   launchNavalInvasion,
   orderAllPlayerArmiesAdvance,
   orderArmyMove,
   orderMultipleArmiesMove,
+  performOverlordPuppetAction,
   performPoliticalAction,
+  performPuppetSubjectAction,
   pickRandomSetup,
   recruitDivision,
   resolveIdeologyStoryChoice,
@@ -52,6 +61,13 @@ import {
 import { buildCustomEmpirePlacement, resolveEmpireProvincesOnMap } from './historicalEmpires';
 import { getResearchSlotsForPower, getTerritorialPositioning } from './worldGeoData';
 import { PP_COSTS, TERRAIN_MODIFIERS, THEATER_OPTIONS, type TheaterId } from './gameTypes';
+import { ERA_TECH_CATALOG } from './focusAndTech';
+import {
+  ANNEX_PUPPET_AUTONOMY_THRESHOLD,
+  getAutonomyTier,
+  getEffectiveAutonomyScore,
+  INDEPENDENCE_AUTONOMY_THRESHOLD,
+} from './puppetSystem';
 import { MACRO_GROUP_ORDER, SUB_IDEOLOGIES } from './ideologySystem';
 import {
   buildSaveSlotFromCampaign,
@@ -2020,6 +2036,324 @@ test('game settings normalization and multi-slot save/load helpers work determin
   list = removeSaveSlotFromList(list, 'slot_1');
   assert.equal(list.length, 1);
   assert.equal(list[0].id, 'slot_2');
+});
+
+test('expanded research tree ships 40 era-specific technologies per era with zero grid overlaps and valid prerequisites', () => {
+  for (const era of ['ww1', 'ww2', 'modern'] as const) {
+    const techs = ERA_TECH_CATALOG[era];
+    assert.ok(
+      techs.length >= 40,
+      `${era} must have >= 40 technologies (got ${techs.length})`
+    );
+    const idSet = new Set(techs.map((t) => t.id));
+    assert.equal(idSet.size, techs.length, `${era} tech IDs must be unique`);
+
+    const occupiedCoords = new Set<string>();
+    for (const tech of techs) {
+      const key = `${tech.domain}:${tech.specialProject ? 'sp' : 'main'}:${tech.col},${tech.row}`;
+      assert.ok(
+        !occupiedCoords.has(key),
+        `${era} tech "${tech.id}" collides on grid slot ${key}`
+      );
+      occupiedCoords.add(key);
+
+      for (const pre of tech.prerequisites) {
+        assert.ok(
+          idSet.has(pre),
+          `${era} tech "${tech.id}" references unknown prerequisite "${pre}"`
+        );
+      }
+    }
+
+    // Legacy core IDs remain intact across every era
+    for (const coreId of ['tech_mil_1', 'tech_mil_2', 'tech_mil_3', 'tech_ind_1', 'tech_ind_2', 'tech_ind_3', 'tech_sci_1', 'tech_sci_2', 'tech_sci_3']) {
+      assert.ok(idSet.has(coreId), `${era} must retain core tech ID "${coreId}"`);
+    }
+  }
+});
+
+test('expanded focus tree ships 38+ focuses including Claims sub-branch and Freedom/Autonomy wing with zero grid overlaps', () => {
+  const camp = createNewCampaign(ALL_STATES, 'ww2', 'manciukuo', 'world', 'normale');
+  const tree = camp.playerFocusTree;
+  assert.ok(tree.length >= 38, `Focus tree must have >= 38 focuses (got ${tree.length})`);
+
+  const idSet = new Set(tree.map((f) => f.id));
+  assert.equal(idSet.size, tree.length, 'Focus IDs must be unique');
+
+  const coords = new Set<string>();
+  for (const f of tree) {
+    const key = `${f.col},${f.row}`;
+    assert.ok(!coords.has(key), `Focus "${f.id}" collides on grid coordinates ${key}`);
+    coords.add(key);
+    for (const pre of f.prerequisites) {
+      assert.ok(idSet.has(pre), `Focus "${f.id}" references missing prerequisite "${pre}"`);
+    }
+  }
+
+  const freedomNodes = tree.filter((f) => f.category === 'freedom');
+  assert.ok(freedomNodes.length >= 7, `Freedom wing must contain >= 7 nodes (got ${freedomNodes.length})`);
+  assert.ok(idSet.has('lib_root') && idSet.has('lib_const_3') && idSet.has('lib_armed_3'));
+  assert.ok(idSet.has('pol_claims_1') && idSet.has('pol_claims_2'));
+});
+
+test('puppet states support full autonomy progression, subject actions, overlord actions, and Freedom Focus liberation', () => {
+  // 1. Subject (Puppet Player) flow: Manchukuo under Japan
+  let puppetCamp = createNewCampaign(ALL_STATES, 'ww2', 'manciukuo', 'asia', 'normale');
+  assert.equal(puppetCamp.nations['manciukuo'].puppetOf, 'giappone');
+  const startAutonomy = getEffectiveAutonomyScore(puppetCamp.nations['manciukuo']);
+  assert.equal(getAutonomyTier(startAutonomy), 'protettorato');
+
+  puppetCamp.nations['manciukuo'].politicalPower = 500;
+  const divsBefore = puppetCamp.nations['manciukuo'].divisions;
+
+  // Claim autonomy (+16)
+  puppetCamp = performPuppetSubjectAction(puppetCamp, 'claim_autonomy');
+  assert.equal(getEffectiveAutonomyScore(puppetCamp.nations['manciukuo']), startAutonomy + 16);
+
+  // Refuse tribute (+12 & sets refusingTribute flag)
+  puppetCamp = performPuppetSubjectAction(puppetCamp, 'refuse_tribute');
+  assert.equal(puppetCamp.nations['manciukuo'].refusingTribute, true);
+  assert.equal(getEffectiveAutonomyScore(puppetCamp.nations['manciukuo']), startAutonomy + 28);
+
+  // Raise liberation militia (+2 divisions, +10 autonomy -> 83, just below 85 threshold)
+  puppetCamp = performPuppetSubjectAction(puppetCamp, 'raise_liberation_militia');
+  assert.equal(puppetCamp.nations['manciukuo'].divisions, divsBefore + 2);
+  assert.ok(
+    getEffectiveAutonomyScore(puppetCamp.nations['manciukuo']) < INDEPENDENCE_AUTONOMY_THRESHOLD
+  );
+
+  // Request peaceful independence fails below threshold, succeeds once >= 85
+  const blocked = performPuppetSubjectAction(puppetCamp, 'request_independence');
+  assert.equal(blocked.nations['manciukuo'].puppetOf, 'giappone');
+
+  puppetCamp = performPuppetSubjectAction(puppetCamp, 'claim_autonomy');
+  assert.ok(
+    getEffectiveAutonomyScore(puppetCamp.nations['manciukuo']) >= INDEPENDENCE_AUTONOMY_THRESHOLD
+  );
+  const freedPeacefully = performPuppetSubjectAction(puppetCamp, 'request_independence');
+  assert.equal(freedPeacefully.nations['manciukuo'].puppetOf, null);
+  assert.equal(isAtWarWith(freedPeacefully, 'manciukuo', 'giappone'), false);
+
+  // War of Liberation frees immediately, spawns +3 divisions, and declares war on overlord
+  const warLib = performPuppetSubjectAction(puppetCamp, 'war_of_liberation');
+  assert.equal(warLib.nations['manciukuo'].puppetOf, null);
+  assert.equal(warLib.nations['manciukuo'].divisions, puppetCamp.nations['manciukuo'].divisions + 3);
+  assert.equal(isAtWarWith(warLib, 'manciukuo', 'giappone'), true);
+
+  // Freedom Focus Tree completion: lib_const_3 grants peaceful independence
+  let focusCamp = createNewCampaign(ALL_STATES, 'ww2', 'manciukuo', 'asia', 'normale');
+  focusCamp.nations['manciukuo'].completedFocusIds = ['lib_root', 'lib_const_1', 'lib_const_2'];
+  focusCamp = startFocus(focusCamp, 'lib_const_3');
+  assert.equal(focusCamp.nations['manciukuo'].activeFocus?.focusId, 'lib_const_3');
+  for (let i = 0; i < 90; i++) {
+    if (focusCamp.activeStoryEvent) {
+      focusCamp = resolveIdeologyStoryChoice(focusCamp, focusCamp.activeStoryEvent.choices[0].id);
+    }
+    focusCamp = advanceCampaignDay(focusCamp, () => 0.99);
+    if (!focusCamp.nations['manciukuo'].puppetOf) break;
+  }
+  assert.equal(focusCamp.nations['manciukuo'].puppetOf, null);
+  assert.equal(isAtWarWith(focusCamp, 'manciukuo', 'giappone'), false);
+
+  // Freedom Focus Tree completion: lib_armed_3 triggers War of Liberation
+  let armedCamp = createNewCampaign(ALL_STATES, 'ww2', 'manciukuo', 'asia', 'normale');
+  armedCamp.nations['manciukuo'].completedFocusIds = ['lib_root', 'lib_armed_1', 'lib_armed_2'];
+  armedCamp = startFocus(armedCamp, 'lib_armed_3');
+  for (let i = 0; i < 90; i++) {
+    if (armedCamp.activeStoryEvent) {
+      armedCamp = resolveIdeologyStoryChoice(armedCamp, armedCamp.activeStoryEvent.choices[0].id);
+    }
+    armedCamp = advanceCampaignDay(armedCamp, () => 0.99);
+    if (!armedCamp.nations['manciukuo'].puppetOf) break;
+  }
+  assert.equal(armedCamp.nations['manciukuo'].puppetOf, null);
+  assert.equal(isAtWarWith(armedCamp, 'manciukuo', 'giappone'), true);
+
+  // 2. Overlord actions: Japan managing Manchukuo
+  let ovCamp = createNewCampaign(ALL_STATES, 'ww2', 'giappone', 'asia', 'normale');
+  ovCamp.nations['giappone'].politicalPower = 800;
+  const puppets = getOwnedPuppets(ovCamp.nations, 'giappone');
+  assert.ok(puppets.some((p) => p.slug === 'manciukuo'));
+
+  const facBefore = ovCamp.nations['giappone'].civilianFactories;
+  ovCamp = performOverlordPuppetAction(ovCamp, 'manciukuo', 'demand_tribute');
+  assert.equal(ovCamp.nations['giappone'].civilianFactories, facBefore + 2);
+
+  const jpDivsBefore = ovCamp.nations['giappone'].divisions;
+  ovCamp = performOverlordPuppetAction(ovCamp, 'manciukuo', 'levy_divisions');
+  assert.equal(ovCamp.nations['giappone'].divisions, jpDivsBefore + 2);
+
+  // Centralize twice to drop below annexation threshold <= 22, then annex!
+  ovCamp = performOverlordPuppetAction(ovCamp, 'manciukuo', 'reduce_autonomy');
+  ovCamp = performOverlordPuppetAction(ovCamp, 'manciukuo', 'reduce_autonomy');
+  assert.ok(
+    getEffectiveAutonomyScore(ovCamp.nations['manciukuo']) <= ANNEX_PUPPET_AUTONOMY_THRESHOLD
+  );
+  const annexed = performOverlordPuppetAction(ovCamp, 'manciukuo', 'annex_puppet');
+  assert.equal(annexed.nations['manciukuo'].annexedBy, 'giappone');
+
+  // Release puppet frees it sovereign
+  const released = performOverlordPuppetAction(ovCamp, 'manciukuo', 'release_puppet');
+  assert.equal(released.nations['manciukuo'].puppetOf, null);
+  assert.equal(released.nations['manciukuo'].annexedBy, null);
+});
+
+test('partial-region territorial claims seed historically, expand via Focus Tree/fabrication, discount war justification, and transfer only claimed tiles', () => {
+  // 1. Historical partial-region claims across all 3 eras
+  for (const era of ['ww1', 'ww2', 'modern'] as const) {
+    const camp = createNewCampaign(ALL_STATES, era, 'italia', 'europa_eurasia', 'normale');
+    assert.ok(
+      camp.claims.length >= 4,
+      `${era} must seed >= 4 historical partial-region claims (got ${camp.claims.length})`
+    );
+
+    // Ensure no historical claim set ever claims 100% of a multi-tile nation
+    const claimsByPair = new Map<string, number>();
+    for (const c of camp.claims) {
+      const prov = camp.provinces[c.provinceId];
+      assert.ok(prov, `Claim ${c.id} must reference a real province`);
+      const key = `${c.claimantSlug}->${prov.ownerSlug}`;
+      claimsByPair.set(key, (claimsByPair.get(key) ?? 0) + 1);
+    }
+    for (const [pair, count] of claimsByPair.entries()) {
+      const targetSlug = pair.split('->')[1];
+      const totalTargetTiles = Object.values(camp.provinces).filter(
+        (p) => p.ownerSlug === targetSlug
+      ).length;
+      if (totalTargetTiles > 1) {
+        assert.ok(
+          count < totalTargetTiles,
+          `${era} claims ${pair} must target ONLY part of the target nation (${count}/${totalTargetTiles})`
+        );
+      }
+    }
+  }
+
+  // 2. WW2 Italy starts with historical claims on France / Yugoslavia & gets war justification discount
+  let ww2 = createNewCampaign(ALL_STATES, 'ww2', 'italia', 'europa_eurasia', 'normale');
+  const itClaims = getActiveClaimsHeldBy(ww2.claims, ww2.provinces, 'italia');
+  assert.ok(itClaims.length >= 2, `WW2 Italy must hold historical partial-region claims (got ${itClaims.length})`);
+  const claimedTargetSlug = ww2.provinces[itClaims[0].provinceId].ownerSlug;
+  const claimsOnTarget = getActiveClaimsAgainst(
+    ww2.claims,
+    ww2.provinces,
+    'italia',
+    claimedTargetSlug
+  );
+  assert.ok(claimsOnTarget.length >= 1);
+
+  const withoutClaimJust = calculateWarJustification(
+    ww2.nations['italia'],
+    ww2.nations[claimedTargetSlug],
+    0
+  );
+  const withClaimJust = calculateWarJustification(
+    ww2.nations['italia'],
+    ww2.nations[claimedTargetSlug],
+    claimsOnTarget.length
+  );
+  assert.ok(
+    withClaimJust.daysTotal < withoutClaimJust.daysTotal,
+    'Holding claims must significantly shorten war justification duration'
+  );
+  assert.ok(
+    withClaimJust.ppCost < withoutClaimJust.ppCost,
+    'Holding claims must reduce war justification PP cost'
+  );
+
+  // 3. Focus Tree (pol_claims_1 -> pol_claims_2) dynamically generates Focus-sourced border claims
+  ww2.nations['italia'].completedFocusIds = ['pol_root'];
+  const beforeFocusClaims = getActiveClaimsHeldBy(ww2.claims, ww2.provinces, 'italia').length;
+  ww2 = startFocus(ww2, 'pol_claims_1');
+  for (let i = 0; i < 65; i++) {
+    if (ww2.activeStoryEvent) {
+      ww2 = resolveIdeologyStoryChoice(ww2, ww2.activeStoryEvent.choices[0].id);
+    }
+    ww2 = advanceCampaignDay(ww2, () => 0.99);
+    if (ww2.nations['italia'].completedFocusIds.includes('pol_claims_1')) break;
+  }
+  const afterFocus1Claims = getActiveClaimsHeldBy(ww2.claims, ww2.provinces, 'italia');
+  assert.ok(
+    afterFocus1Claims.length > beforeFocusClaims,
+    'Completing pol_claims_1 must add new partial-region claims'
+  );
+  assert.ok(
+    afterFocus1Claims.some((c) => c.source === 'focus'),
+    'Focus-generated claims must be tagged with source "focus"'
+  );
+
+  // 4. Fabricate border claim & Demand claimed territories (transfers ONLY claimed tiles when overwhelming)
+  ww2.nations['italia'].politicalPower = 500;
+  const countBeforeFab = getActiveClaimsAgainst(
+    ww2.claims,
+    ww2.provinces,
+    'italia',
+    claimedTargetSlug
+  ).length;
+  ww2 = fabricateBorderClaim(ww2, claimedTargetSlug);
+  const countAfterFab = getActiveClaimsAgainst(
+    ww2.claims,
+    ww2.provinces,
+    'italia',
+    claimedTargetSlug
+  ).length;
+  assert.equal(countAfterFab, countBeforeFab + 1);
+
+  // Make Italy overwhelmingly stronger than target so target cedes ONLY the claimed sub-tiles
+  ww2.nations['italia'].powerScore = 98;
+  ww2.nations['italia'].divisions = 120;
+  ww2.nations[claimedTargetSlug].powerScore = 15;
+  ww2.nations[claimedTargetSlug].divisions = 4;
+  const claimedIds = getActiveClaimsAgainst(
+    ww2.claims,
+    ww2.provinces,
+    'italia',
+    claimedTargetSlug
+  ).map((c) => c.provinceId);
+  const targetTileCountBefore = Object.values(ww2.provinces).filter(
+    (p) => p.ownerSlug === claimedTargetSlug
+  ).length;
+
+  // Refusal branch grants immediate 45-day Casus Belli without transferring tiles
+  const refused = demandClaimedTerritories(ww2, claimedTargetSlug, () => 0.99);
+  assert.equal(
+    refused.nations['italia'].casusBelliTargets[claimedTargetSlug],
+    45,
+    'Refusing claimed territories demand must grant 45-day Casus Belli'
+  );
+  assert.equal(refused.provinces[claimedIds[0]].ownerSlug, claimedTargetSlug);
+
+  // Acceptance branch transfers ONLY the claimed sub-tiles
+  ww2 = demandClaimedTerritories(ww2, claimedTargetSlug, () => 0.01);
+  for (const pid of claimedIds) {
+    assert.equal(
+      ww2.provinces[pid].ownerSlug,
+      'italia',
+      `Claimed tile ${pid} must transfer to Italy upon acceptance`
+    );
+  }
+  const targetTileCountAfter = Object.values(ww2.provinces).filter(
+    (p) => p.ownerSlug === claimedTargetSlug
+  ).length;
+  assert.equal(
+    targetTileCountAfter,
+    targetTileCountBefore - claimedIds.length,
+    'Target must keep all its unclaimed tiles (partial-region cession, not full annexation)'
+  );
+
+  // 5. Peaceful cession (cedeClaimedTerritories) when another state claims player tiles
+  let cedeCamp = createNewCampaign(ALL_STATES, 'ww2', 'francia', 'europa_eurasia', 'normale');
+  const itClaimsOnFr = getActiveClaimsAgainst(
+    cedeCamp.claims,
+    cedeCamp.provinces,
+    'italia',
+    'francia'
+  );
+  assert.ok(itClaimsOnFr.length >= 1, 'WW2 Italy must hold historical claims on France');
+  cedeCamp = cedeClaimedTerritories(cedeCamp, 'italia');
+  for (const c of itClaimsOnFr) {
+    assert.equal(cedeCamp.provinces[c.provinceId].ownerSlug, 'italia');
+  }
 });
 
 

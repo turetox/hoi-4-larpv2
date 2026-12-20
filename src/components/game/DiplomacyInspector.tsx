@@ -1,11 +1,23 @@
 import { useState } from 'react';
-import { AlertTriangle, Anchor, Handshake, ShieldAlert, Swords, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Anchor,
+  Crown,
+  Flag,
+  Handshake,
+  MapPin,
+  ShieldAlert,
+  Swords,
+  X,
+} from 'lucide-react';
 import { REGION_LABELS } from '../../data/types';
 import {
   CampaignState,
+  OverlordPuppetActionType,
   POSITIONING_LABELS,
   POWER_TIER_LABELS,
   PP_COSTS,
+  PuppetSubjectActionType,
   UltimatumDemandType,
 } from '../../game/gameTypes';
 import {
@@ -15,6 +27,18 @@ import {
   getNationCoastalProvinces,
   isAtWarWith,
 } from '../../game/gameEngine';
+import {
+  CLAIM_SOURCE_LABELS,
+  getActiveClaimsAgainst,
+} from '../../game/territorialClaims';
+import {
+  ANNEX_PUPPET_AUTONOMY_THRESHOLD,
+  canOverlordAnnexPuppet,
+  canPuppetRequestPeacefulIndependence,
+  getAutonomyTierSpec,
+  getEffectiveAutonomyScore,
+  INDEPENDENCE_AUTONOMY_THRESHOLD,
+} from '../../game/puppetSystem';
 import { getTerritorialPositioning } from '../../game/worldGeoData';
 import { getSubIdeologySpec, MACRO_GROUP_META } from '../../game/ideologySystem';
 import { NationFlag } from './NationFlag';
@@ -26,6 +50,11 @@ interface DiplomacyInspectorProps {
   onDeclareWar: (targetSlug: string) => void;
   onSendUltimatum: (targetSlug: string, demandType: UltimatumDemandType) => void;
   onImproveRelations: (targetSlug: string) => void;
+  onFabricateClaim?: (targetSlug: string) => void;
+  onDemandClaims?: (targetSlug: string) => void;
+  onCedeClaims?: (targetSlug: string) => void;
+  onOverlordPuppetAction?: (puppetSlug: string, action: OverlordPuppetActionType) => void;
+  onPuppetSubjectAction?: (action: PuppetSubjectActionType) => void;
   onOpenNavalAttack?: (targetSlug: string) => void;
   onClose: () => void;
 }
@@ -43,6 +72,11 @@ export function DiplomacyInspector({
   onDeclareWar,
   onSendUltimatum,
   onImproveRelations,
+  onFabricateClaim,
+  onDemandClaims,
+  onCedeClaims,
+  onOverlordPuppetAction,
+  onPuppetSubjectAction,
   onOpenNavalAttack,
   onClose,
 }: DiplomacyInspectorProps) {
@@ -55,7 +89,13 @@ export function DiplomacyInspector({
   const isSelf = target.slug === player.slug;
   const atWar = isAtWarWith(campaign, player.slug, target.slug);
   const positioning = getTerritorialPositioning(player, target);
-  const justEstimate = calculateWarJustification(player, target);
+  const claimsAgainstTarget = isSelf
+    ? []
+    : getActiveClaimsAgainst(campaign.claims ?? [], campaign.provinces, player.slug, target.slug);
+  const claimsFromTargetOnPlayer = isSelf
+    ? []
+    : getActiveClaimsAgainst(campaign.claims ?? [], campaign.provinces, target.slug, player.slug);
+  const justEstimate = calculateWarJustification(player, target, claimsAgainstTarget.length);
   const activeJust = player.justificationsSent.find((j) => j.targetSlug === target.slug);
   const casusDays = player.casusBelliTargets[target.slug] ?? 0;
   const canDeclareNow =
@@ -63,6 +103,8 @@ export function DiplomacyInspector({
     !target.annexedBy &&
     !atWar &&
     (activeJust?.status === 'ready' || casusDays > 0);
+  const isTargetOurPuppet = target.puppetOf === player.slug;
+  const isTargetOurOverlord = player.puppetOf === target.slug;
 
   const ultimatumEst = calculateUltimatumAcceptance(
     player,
@@ -323,6 +365,298 @@ export function DiplomacyInspector({
         </div>
       ) : (
         <div className="flex flex-1 flex-col divide-y divide-[#223041]">
+          {/* SECTION 0A: Partial-Region Territorial Claims (Historical, Focus Tree & Fabricated) */}
+          <div data-testid="diplomacy-claims-section" className="p-4">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="flex items-center gap-1.5 text-sm font-semibold text-[#F6F3EC]">
+                <MapPin className="h-4 w-4 text-[#F59E0B]" />
+                Rivendicazioni Territoriali
+              </h3>
+              <span className="font-mono text-[11px] text-[#F5D57A] tabular-nums">
+                {claimsAgainstTarget.length} attive
+              </span>
+            </div>
+
+            {claimsAgainstTarget.length > 0 ? (
+              <div className="mt-2 space-y-2">
+                <p className="text-[11px] text-[#9FB2C6]">
+                  Parti di regioni rivendicate da te su {target.name} (sconto -35% tempo e -30% PP
+                  su Giustificazione di Guerra):
+                </p>
+                <ul className="space-y-1 border border-[#3B2E14] bg-[#16120A] p-2 text-[11px]">
+                  {claimsAgainstTarget.map((claim) => {
+                    const prov = campaign.provinces[claim.provinceId];
+                    if (!prov) return null;
+                    return (
+                      <li
+                        key={claim.id}
+                        className="flex items-baseline justify-between gap-2 border-b border-[#2A2212] pb-1 last:border-b-0 last:pb-0"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-semibold text-[#FDE68A]">{prov.name}</span>
+                          <span className="ml-1 text-[#9BAEC2]">
+                            · {prov.regionName || prov.name}
+                          </span>
+                          <span className="block text-[10px] text-[#B8A582]">{claim.reason}</span>
+                        </div>
+                        <span className="shrink-0 font-mono text-[9.5px] text-[#F59E0B]">
+                          {CLAIM_SOURCE_LABELS[claim.source]}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+                {!atWar && onDemandClaims && (
+                  <button
+                    type="button"
+                    data-testid="demand-claimed-territories-btn"
+                    disabled={player.politicalPower < PP_COSTS.demandClaimedTerritories}
+                    onClick={() => onDemandClaims(target.slug)}
+                    className={`min-h-[38px] w-full px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      player.politicalPower >= PP_COSTS.demandClaimedTerritories
+                        ? 'cursor-pointer border border-[#F59E0B] bg-[#B45309] text-white hover:bg-[#D97706]'
+                        : 'cursor-not-allowed border border-[#243447] bg-[#16202D] text-[#6B7B8E]'
+                    }`}
+                  >
+                    Richiedi Territori Rivendicati ({claimsAgainstTarget.length} tile ·{' '}
+                    {PP_COSTS.demandClaimedTerritories} PP)
+                  </button>
+                )}
+              </div>
+            ) : (
+              <p className="mt-1.5 text-[11px] text-[#8E9FAD]">
+                Nessuna rivendicazione attiva su {target.name}. Completa i focus irredentisti o
+                fabbrica una rivendicazione di confine su una parte di regione.
+              </p>
+            )}
+
+            {!atWar && onFabricateClaim && (
+              <button
+                type="button"
+                data-testid="fabricate-claim-btn"
+                disabled={player.politicalPower < PP_COSTS.fabricateBorderClaim}
+                onClick={() => onFabricateClaim(target.slug)}
+                className={`mt-2 min-h-[34px] w-full border px-3 py-1.5 text-[11px] font-medium transition-colors ${
+                  player.politicalPower >= PP_COSTS.fabricateBorderClaim
+                    ? 'cursor-pointer border-[#3B5068] bg-[#152231] text-[#DCE4EE] hover:border-[#F59E0B]'
+                    : 'cursor-not-allowed border-[#223041] bg-[#101822] text-[#607083]'
+                }`}
+              >
+                Fabbrica Rivendicazione su Parte di Regione ({PP_COSTS.fabricateBorderClaim} PP)
+              </button>
+            )}
+
+            {claimsFromTargetOnPlayer.length > 0 && (
+              <div className="mt-2.5 border border-[#5C262B] bg-[#1E1014] p-2.5 text-[11px]">
+                <span className="block font-semibold text-[#FCA5A5]">
+                  {target.name} rivendica {claimsFromTargetOnPlayer.length} tue tile:
+                </span>
+                <ul className="mt-1 space-y-0.5 text-[#E5C8CC]">
+                  {claimsFromTargetOnPlayer.map((c) => {
+                    const p = campaign.provinces[c.provinceId];
+                    return (
+                      <li key={c.id} className="flex items-center justify-between gap-2">
+                        <span className="truncate">
+                          {p?.name ?? c.provinceId} ({p?.regionName ?? ''})
+                        </span>
+                        <span className="shrink-0 font-mono text-[9.5px] text-[#FCA5A5]">
+                          {CLAIM_SOURCE_LABELS[c.source]}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+                {!atWar && onCedeClaims && (
+                  <button
+                    type="button"
+                    data-testid="cede-claimed-territories-btn"
+                    onClick={() => onCedeClaims(target.slug)}
+                    className="mt-2 min-h-[32px] w-full cursor-pointer border border-[#7F3940] bg-[#36161B] px-2.5 text-[11px] font-medium text-[#FECACA] hover:bg-[#4C1E25]"
+                  >
+                    Cedi Territorio Rivendicato (Accordo Pacifico)
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* SECTION 0B: Overlord Management of Owned Puppet */}
+          {isTargetOurPuppet && onOverlordPuppetAction && (() => {
+            const score = getEffectiveAutonomyScore(target);
+            const tier = getAutonomyTierSpec(score);
+            const canAnnex = canOverlordAnnexPuppet(player, target);
+            return (
+              <div data-testid="diplomacy-overlord-puppet-section" className="bg-[#0D1A28] p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="flex items-center gap-1.5 text-sm font-semibold text-[#F6F3EC]">
+                    <Crown className="h-4 w-4 text-[#E5C068]" />
+                    Gestione Stato Fantoccio
+                  </h3>
+                  <span className="font-mono text-xs tabular-nums" style={{ color: tier.color }}>
+                    {score}/100 · {tier.shortLabel}
+                  </span>
+                </div>
+                <div className="mt-1.5 h-2 w-full bg-[#09121B]">
+                  <div className="h-full" style={{ width: `${score}%`, backgroundColor: tier.color }} />
+                </div>
+                <div className="mt-2.5 grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    disabled={player.politicalPower < PP_COSTS.overlordDemandTribute}
+                    onClick={() => onOverlordPuppetAction(target.slug, 'demand_tribute')}
+                    className={`min-h-[32px] border px-2 text-[11px] font-medium ${
+                      player.politicalPower >= PP_COSTS.overlordDemandTribute
+                        ? 'cursor-pointer border-[#39506B] bg-[#162435] text-[#DCE4EE] hover:border-[#C89B3C]'
+                        : 'cursor-not-allowed border-[#202D3C] bg-[#101822] text-[#607083]'
+                    }`}
+                  >
+                    Tributi ({PP_COSTS.overlordDemandTribute} PP)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      target.divisions < 2 ||
+                      player.politicalPower < PP_COSTS.overlordLevyDivisions
+                    }
+                    onClick={() => onOverlordPuppetAction(target.slug, 'levy_divisions')}
+                    className={`min-h-[32px] border px-2 text-[11px] font-medium ${
+                      target.divisions >= 2 &&
+                      player.politicalPower >= PP_COSTS.overlordLevyDivisions
+                        ? 'cursor-pointer border-[#39506B] bg-[#162435] text-[#DCE4EE] hover:border-[#C89B3C]'
+                        : 'cursor-not-allowed border-[#202D3C] bg-[#101822] text-[#607083]'
+                    }`}
+                  >
+                    Leva +2 Div. ({PP_COSTS.overlordLevyDivisions} PP)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={player.politicalPower < PP_COSTS.overlordReduceAutonomy}
+                    onClick={() => onOverlordPuppetAction(target.slug, 'reduce_autonomy')}
+                    className={`min-h-[32px] border px-2 text-[11px] font-medium ${
+                      player.politicalPower >= PP_COSTS.overlordReduceAutonomy
+                        ? 'cursor-pointer border-[#39506B] bg-[#162435] text-[#F5D57A] hover:border-[#E5C068]'
+                        : 'cursor-not-allowed border-[#202D3C] bg-[#101822] text-[#607083]'
+                    }`}
+                  >
+                    Centralizza -18 ({PP_COSTS.overlordReduceAutonomy} PP)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={player.politicalPower < PP_COSTS.overlordGrantAutonomy}
+                    onClick={() => onOverlordPuppetAction(target.slug, 'grant_autonomy')}
+                    className={`min-h-[32px] border px-2 text-[11px] font-medium ${
+                      player.politicalPower >= PP_COSTS.overlordGrantAutonomy
+                        ? 'cursor-pointer border-[#2D5A4B] bg-[#112A23] text-[#A7F3D0] hover:border-[#34D399]'
+                        : 'cursor-not-allowed border-[#202D3C] bg-[#101822] text-[#607083]'
+                    }`}
+                  >
+                    Autonomia +18 ({PP_COSTS.overlordGrantAutonomy} PP)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      target.rulingIdeology === player.rulingIdeology ||
+                      player.politicalPower < PP_COSTS.overlordAlignIdeology
+                    }
+                    onClick={() => onOverlordPuppetAction(target.slug, 'align_ideology')}
+                    className={`min-h-[32px] border px-2 text-[11px] font-medium ${
+                      target.rulingIdeology !== player.rulingIdeology &&
+                      player.politicalPower >= PP_COSTS.overlordAlignIdeology
+                        ? 'cursor-pointer border-[#39506B] bg-[#162435] text-[#DCE4EE] hover:border-[#7DD3FC]'
+                        : 'cursor-not-allowed border-[#202D3C] bg-[#101822] text-[#607083]'
+                    }`}
+                  >
+                    Allinea Regime ({PP_COSTS.overlordAlignIdeology} PP)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={player.politicalPower < PP_COSTS.overlordReleasePuppet}
+                    onClick={() => onOverlordPuppetAction(target.slug, 'release_puppet')}
+                    className={`min-h-[32px] border px-2 text-[11px] font-medium ${
+                      player.politicalPower >= PP_COSTS.overlordReleasePuppet
+                        ? 'cursor-pointer border-[#315575] bg-[#132436] text-[#93C5FD] hover:border-[#7DD3FC]'
+                        : 'cursor-not-allowed border-[#202D3C] bg-[#101822] text-[#607083]'
+                    }`}
+                  >
+                    Concedi Libertà ({PP_COSTS.overlordReleasePuppet} PP)
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  disabled={!canAnnex || player.politicalPower < PP_COSTS.overlordAnnexPuppet}
+                  onClick={() => onOverlordPuppetAction(target.slug, 'annex_puppet')}
+                  className={`mt-2 min-h-[36px] w-full px-3 text-xs font-semibold ${
+                    canAnnex && player.politicalPower >= PP_COSTS.overlordAnnexPuppet
+                      ? 'cursor-pointer border border-[#DFB963] bg-[#C89B3C] text-[#0C1219] hover:bg-[#D9AE52]'
+                      : 'cursor-not-allowed border border-[#243447] bg-[#141E2B] text-[#6B7B8E]'
+                  }`}
+                >
+                  Annetti Fantoccio (richiede autonomia ≤{ANNEX_PUPPET_AUTONOMY_THRESHOLD} ·{' '}
+                  {PP_COSTS.overlordAnnexPuppet} PP)
+                </button>
+              </div>
+            );
+          })()}
+
+          {/* SECTION 0C: Subject Relations with Overlord & Emancipation */}
+          {isTargetOurOverlord && onPuppetSubjectAction && (() => {
+            const score = getEffectiveAutonomyScore(player);
+            const tier = getAutonomyTierSpec(score);
+            return (
+              <div data-testid="diplomacy-subject-freedom-section" className="bg-[#0D1A28] p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="flex items-center gap-1.5 text-sm font-semibold text-[#7DD3FC]">
+                    <Flag className="h-4 w-4" />
+                    Emancipazione da {target.name}
+                  </h3>
+                  <span className="font-mono text-xs tabular-nums" style={{ color: tier.color }}>
+                    {score}/100 · {tier.shortLabel}
+                  </span>
+                </div>
+                <div className="mt-1.5 h-2 w-full bg-[#09121B]">
+                  <div className="h-full" style={{ width: `${score}%`, backgroundColor: tier.color }} />
+                </div>
+                <div className="mt-2.5 grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    disabled={player.politicalPower < PP_COSTS.puppetClaimAutonomy}
+                    onClick={() => onPuppetSubjectAction('claim_autonomy')}
+                    className={`min-h-[32px] border px-2 text-[11px] font-medium ${
+                      player.politicalPower >= PP_COSTS.puppetClaimAutonomy
+                        ? 'cursor-pointer border-[#315575] bg-[#13283C] text-[#E0F2FE] hover:border-[#7DD3FC]'
+                        : 'cursor-not-allowed border-[#202D3C] bg-[#101822] text-[#607083]'
+                    }`}
+                  >
+                    +16 Autonomia ({PP_COSTS.puppetClaimAutonomy} PP)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      !canPuppetRequestPeacefulIndependence(player) ||
+                      player.politicalPower < PP_COSTS.puppetRequestIndependence
+                    }
+                    onClick={() => onPuppetSubjectAction('request_independence')}
+                    className={`min-h-[32px] border px-2 text-[11px] font-semibold ${
+                      canPuppetRequestPeacefulIndependence(player) &&
+                      player.politicalPower >= PP_COSTS.puppetRequestIndependence
+                        ? 'cursor-pointer border-[#34D399] bg-[#123329] text-[#A7F3D0] hover:bg-[#174235]'
+                        : 'cursor-not-allowed border-[#202D3C] bg-[#101822] text-[#607083]'
+                    }`}
+                  >
+                    Indipendenza ≥{INDEPENDENCE_AUTONOMY_THRESHOLD} ({PP_COSTS.puppetRequestIndependence} PP)
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onPuppetSubjectAction('war_of_liberation')}
+                  className="mt-2 min-h-[36px] w-full cursor-pointer border border-[#F87171] bg-[#7F1D1D] px-3 text-xs font-semibold text-white hover:bg-[#991B1B]"
+                >
+                  Dichiara Guerra di Liberazione (+3 Div.)
+                </button>
+              </div>
+            );
+          })()}
+
           {/* SECTION 1: War Justification & Declaration */}
           <div className="p-4">
             <div className="flex items-center justify-between gap-2">

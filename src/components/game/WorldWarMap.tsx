@@ -31,6 +31,10 @@ import {
   projectMapLonLat,
 } from '../../game/worldMapGeometry';
 import { getSubIdeologySpec } from '../../game/ideologySystem';
+import {
+  CLAIM_SOURCE_LABELS,
+  getActiveClaimsOnProvince,
+} from '../../game/territorialClaims';
 import { formatContinentsSummary } from '../../game/customScenario';
 import { GRAPHICS_QUALITY_SPECS, GraphicsQuality } from '../../game/gameSettings';
 import { NationFlag } from './NationFlag';
@@ -187,6 +191,18 @@ function getProvinceFillColor(
     return TERRAIN_MODIFIERS[prov.terrain]?.mapColor ?? '#6E7F5B';
   }
   if (!owner) return '#27384B';
+  if (lensMode === 'claims') {
+    const activeClaims = getActiveClaimsOnProvince(campaign.claims ?? [], campaign.provinces, prov.id);
+    const playerClaimsThis = activeClaims.some((c) => c.claimantSlug === campaign.playerSlug);
+    const foreignClaimsPlayerTile =
+      prov.ownerSlug === campaign.playerSlug &&
+      activeClaims.some((c) => c.claimantSlug !== campaign.playerSlug);
+    if (playerClaimsThis) return '#D97706';
+    if (foreignClaimsPlayerTile) return '#B91C1C';
+    if (activeClaims.length > 0) return '#7C3AED';
+    if (prov.ownerSlug === campaign.playerSlug) return '#2D5A4B';
+    return '#243242';
+  }
   if (lensMode === 'ideology') {
     return getSubIdeologySpec(owner.subIdeology).color || IDEOLOGY_COLORS[owner.rulingIdeology] || '#64748B';
   }
@@ -492,6 +508,25 @@ export function WorldWarMap({
   const hoveredOwner = hoveredProv ? campaign.nations[hoveredProv.ownerSlug] : null;
   const hoveredController = hoveredProv ? campaign.nations[hoveredProv.controllerSlug] : null;
 
+  // Precompute active territorial claims indexed by provinceId for fast SVG rendering
+  const activeClaimsByProvince = useMemo(() => {
+    const map: Record<string, { hasPlayerClaim: boolean; hasForeignOnPlayer: boolean; count: number }> = {};
+    for (const claim of campaign.claims ?? []) {
+      const prov = campaign.provinces[claim.provinceId];
+      if (!prov || prov.ownerSlug === claim.claimantSlug) continue;
+      const claimant = campaign.nations[claim.claimantSlug];
+      if (!claimant || claimant.annexedBy) continue;
+      const prev = map[prov.id] ?? { hasPlayerClaim: false, hasForeignOnPlayer: false, count: 0 };
+      prev.count += 1;
+      if (claim.claimantSlug === player.slug) prev.hasPlayerClaim = true;
+      if (prov.ownerSlug === player.slug && claim.claimantSlug !== player.slug) {
+        prev.hasForeignOnPlayer = true;
+      }
+      map[prov.id] = prev;
+    }
+    return map;
+  }, [campaign.claims, campaign.nations, campaign.provinces, player.slug]);
+
   const zoomScale = MAP_WIDTH / viewBox[2];
   const isRegionalTheater = Boolean(
     campaign.theater &&
@@ -744,6 +779,26 @@ export function WorldWarMap({
             <line x1="0" y1="0" x2="0" y2="5" stroke="#EF4444" strokeWidth="2.1" strokeOpacity="0.85" />
           </pattern>
 
+          {/* Territorial Claims Hatch Patterns (Partial-Region Historical / Focus Claims) */}
+          <pattern
+            id="claim-player-hatch"
+            width="6"
+            height="6"
+            patternTransform="rotate(35 0 0)"
+            patternUnits="userSpaceOnUse"
+          >
+            <line x1="0" y1="0" x2="0" y2="6" stroke="#FDE047" strokeWidth="1.9" strokeOpacity="0.85" />
+          </pattern>
+          <pattern
+            id="claim-foreign-hatch"
+            width="6"
+            height="6"
+            patternTransform="rotate(-35 0 0)"
+            patternUnits="userSpaceOnUse"
+          >
+            <line x1="0" y1="0" x2="0" y2="6" stroke="#F87171" strokeWidth="1.8" strokeOpacity="0.82" />
+          </pattern>
+
           <marker
             id="march-arrow-player"
             viewBox="0 0 10 10"
@@ -975,6 +1030,42 @@ export function WorldWarMap({
               })}
           </g>
         )}
+
+        {/* LAYER 1A-CLAIMS: Territorial Claims Overlay (Full detail in 'claims' lens, subtle gold outline for player claims in political lens) */}
+        <g style={{ pointerEvents: 'none' }}>
+          {provincesList.map((prov) => {
+            const claimMeta = activeClaimsByProvince[prov.id];
+            if (!claimMeta) return null;
+            if (lensMode !== 'claims' && !claimMeta.hasPlayerClaim) return null;
+            const s = 1 / Math.pow(zoomScale, 0.55);
+            return (
+              <path
+                key={`claim_ov_${prov.id}`}
+                d={prov.svgPath}
+                fill={
+                  lensMode === 'claims'
+                    ? claimMeta.hasPlayerClaim
+                      ? 'url(#claim-player-hatch)'
+                      : claimMeta.hasForeignOnPlayer
+                        ? 'url(#claim-foreign-hatch)'
+                        : 'url(#claim-player-hatch)'
+                    : 'url(#claim-player-hatch)'
+                }
+                fillOpacity={lensMode === 'claims' ? 0.92 : 0.42}
+                stroke={
+                  claimMeta.hasPlayerClaim
+                    ? '#FDE047'
+                    : claimMeta.hasForeignOnPlayer
+                      ? '#FCA5A5'
+                      : '#C4B5FD'
+                }
+                strokeWidth={(lensMode === 'claims' ? 1.3 : 0.85) * s}
+                strokeDasharray={`${3 * s} ${2 * s}`}
+                strokeLinejoin="round"
+              />
+            );
+          })}
+        </g>
 
         {/* LAYER 1B: Crisp Outer National Borders (distinguishing countries from internal parcels) */}
         <g style={{ pointerEvents: 'none' }}>
@@ -1667,6 +1758,32 @@ export function WorldWarMap({
                 Occupato da: {hoveredController.name}
               </div>
             )}
+            {(() => {
+              const provClaims = getActiveClaimsOnProvince(
+                campaign.claims ?? [],
+                campaign.provinces,
+                hoveredProv.id
+              );
+              if (provClaims.length === 0) return null;
+              return (
+                <div className="mt-1 border-t border-[#2E2614] pt-1 text-[10.5px]">
+                  <span className="block font-semibold text-[#FDE047]">
+                    Rivendicata da:
+                  </span>
+                  {provClaims.slice(0, 3).map((c) => {
+                    const claimant = campaign.nations[c.claimantSlug];
+                    return (
+                      <div key={c.id} className="text-[#F5DFB0]">
+                        • {claimant?.name ?? c.claimantSlug}{' '}
+                        <span className="font-mono text-[9.5px] text-[#F59E0B]">
+                          [{CLAIM_SOURCE_LABELS[c.source]}]
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()}
             <div className="mt-0.5 text-[10px] text-[#8E9FAD]">
               {getSubIdeologySpec(hoveredOwner.subIdeology).name}
               {hoveredOwner.slug !== player.slug && (
@@ -1721,6 +1838,36 @@ export function WorldWarMap({
                 </div>
               );
             })}
+          </div>
+        </div>
+      )}
+
+      {/* Claims Lens Legend (visible when Rivendicazioni lens is active) */}
+      {lensMode === 'claims' && (
+        <div
+          data-testid="claims-lens-legend"
+          className="absolute right-3 bottom-14 z-10 w-[268px] border border-[#3B4E64] bg-[#0D1621]/96 px-3 py-2 text-[11px] text-[#DCE4EE] shadow-xl"
+        >
+          <div className="border-b border-[#223244] pb-1 font-semibold text-[#F5D57A]">
+            Legenda Rivendicazioni Territoriali
+          </div>
+          <div className="mt-1.5 space-y-1 text-[10.5px]">
+            <div className="flex items-center gap-2">
+              <span className="inline-block h-2.5 w-2.5 shrink-0 bg-[#D97706]" />
+              <span>Parti di regioni rivendicate da te</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="inline-block h-2.5 w-2.5 shrink-0 bg-[#B91C1C]" />
+              <span>Tuoi territori rivendicati da altri stati</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="inline-block h-2.5 w-2.5 shrink-0 bg-[#7C3AED]" />
+              <span>Dispute storiche o da focus tra terzi</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="inline-block h-2.5 w-2.5 shrink-0 bg-[#2D5A4B]" />
+              <span>Tuo territorio nazionale sicuro</span>
+            </div>
           </div>
         </div>
       )}
@@ -1918,6 +2065,7 @@ export function WorldWarMap({
               [
                 ['political', 'Politica'],
                 ['terrain', 'Terreno'],
+                ['claims', 'Rivendicazioni'],
                 ['ideology', 'Ideologia'],
                 ['strength', 'Potenza'],
               ] as const

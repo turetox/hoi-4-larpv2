@@ -20,9 +20,11 @@ import {
   CustomScenarioConfig,
   GameDifficulty,
   MapLensMode,
+  OverlordPuppetActionType,
   PoliticalActionType,
   POSITIONING_LABELS,
   PP_COSTS,
+  PuppetSubjectActionType,
   TheaterId,
   UltimatumDemandType,
   WarStance,
@@ -33,6 +35,7 @@ import {
   buildNavalShips,
   callAllyIntoWar,
   cancelResearch,
+  cedeClaimedTerritories,
   changeConscriptionLaw,
   claimAllAffordableProvinces,
   coastalNavalBombardment,
@@ -41,8 +44,10 @@ import {
   createNewCampaign,
   createTutorialCampaign,
   declareWar,
+  demandClaimedTerritories,
   DIVISION_MANPOWER_COST,
   evaluateTutorialProgress,
+  fabricateBorderClaim,
   finalizePeaceConference,
   formatManpower,
   formHistoricalEmpire,
@@ -50,7 +55,9 @@ import {
   launchNavalInvasion,
   orderAllPlayerArmiesAdvance,
   orderMultipleArmiesMove,
+  performOverlordPuppetAction,
   performPoliticalAction,
+  performPuppetSubjectAction,
   pickRandomSetup,
   recruitDivision,
   resolveIdeologyStoryChoice,
@@ -822,6 +829,23 @@ export function GrandStrategyGame({ allStates, onOpenAtlas }: GrandStrategyGameP
                       soundFx.click();
                       setCampaign((prev) => (prev ? recruitDivision(prev) : null));
                     }}
+                    onPuppetSubjectAction={(action: PuppetSubjectActionType) => {
+                      if (action === 'war_of_liberation') soundFx.warDeclared();
+                      else soundFx.click();
+                      setCampaign((prev) =>
+                        prev ? performPuppetSubjectAction(prev, action) : null
+                      );
+                    }}
+                    onOverlordPuppetAction={(puppetSlug: string, action: OverlordPuppetActionType) => {
+                      soundFx.click();
+                      setCampaign((prev) =>
+                        prev ? performOverlordPuppetAction(prev, puppetSlug, action) : null
+                      );
+                    }}
+                    onOpenFocusTree={() => {
+                      soundFx.click();
+                      setActiveDrawer('focus');
+                    }}
                     onClose={() => setActiveDrawer(null)}
                   />
                 )}
@@ -1199,6 +1223,31 @@ export function GrandStrategyGame({ allStates, onOpenAtlas }: GrandStrategyGameP
                 soundFx.click();
                 setCampaign((prev) =>
                   prev ? performPoliticalAction(prev, 'improve_relations', undefined, slug) : null
+                );
+              }}
+              onFabricateClaim={(slug) => {
+                soundFx.click();
+                setCampaign((prev) => (prev ? fabricateBorderClaim(prev, slug) : null));
+              }}
+              onDemandClaims={(slug) => {
+                soundFx.ultimatumAlert();
+                setCampaign((prev) => (prev ? demandClaimedTerritories(prev, slug) : null));
+              }}
+              onCedeClaims={(slug) => {
+                soundFx.click();
+                setCampaign((prev) => (prev ? cedeClaimedTerritories(prev, slug) : null));
+              }}
+              onOverlordPuppetAction={(puppetSlug, action) => {
+                soundFx.click();
+                setCampaign((prev) =>
+                  prev ? performOverlordPuppetAction(prev, puppetSlug, action) : null
+                );
+              }}
+              onPuppetSubjectAction={(action) => {
+                if (action === 'war_of_liberation') soundFx.warDeclared();
+                else soundFx.click();
+                setCampaign((prev) =>
+                  prev ? performPuppetSubjectAction(prev, action) : null
                 );
               }}
               onOpenNavalAttack={(slug) => {

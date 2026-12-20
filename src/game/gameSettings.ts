@@ -147,6 +147,7 @@ export function hydrateSavedCampaignState(parsed: unknown): CampaignState | null
   if (!state.theater) state.theater = 'world';
   if (!state.difficulty) state.difficulty = 'normale';
   if (!Array.isArray(state.navalInvasions)) state.navalInvasions = [];
+  if (!Array.isArray(state.claims)) state.claims = [];
   if (!Array.isArray(state.completedStoryIds)) state.completedStoryIds = [];
   if (!Array.isArray(state.storyChronicle)) state.storyChronicle = [];
   if (state.activeStoryEvent === undefined) state.activeStoryEvent = null;
@@ -164,6 +165,12 @@ export function hydrateSavedCampaignState(parsed: unknown): CampaignState | null
     if (typeof nation.navalAttackBonus !== 'number') {
       nation.navalAttackBonus = 0;
     }
+    if (typeof nation.autonomyScore !== 'number') {
+      nation.autonomyScore = nation.puppetOf ? 45 : 100;
+    }
+    if (!nation.tributeLevel) {
+      nation.tributeLevel = 'normale';
+    }
   }
 
   for (const prov of Object.values(state.provinces)) {
@@ -180,8 +187,13 @@ export function hydrateSavedCampaignState(parsed: unknown): CampaignState | null
     }
   }
 
-  if (!Array.isArray(state.techTree) || state.techTree.some((t) => typeof t.year !== 'number')) {
-    state.techTree = getTechTreeForEra(state.era);
+  const latestTechTree = getTechTreeForEra(state.era);
+  if (
+    !Array.isArray(state.techTree) ||
+    state.techTree.length < latestTechTree.length ||
+    state.techTree.some((t) => typeof t.year !== 'number')
+  ) {
+    state.techTree = latestTechTree;
   }
   return state;
 }
