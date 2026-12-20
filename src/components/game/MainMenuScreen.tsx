@@ -29,7 +29,7 @@ export function MainMenuScreen({
       {/* Full-bleed Atlantic Battleship Artwork (user reference image) */}
       <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden bg-[#060B11]">
         <img
-          src="/assets/aistudio/Corazzata_nell_Atlantico_in_tempesta_0f0abe06.png"
+          src="./assets/aistudio/Corazzata_nell_Atlantico_in_tempesta_0f0abe06.png"
           alt="Corazzata nell'Atlantico in tempesta con caccia in volo al tramonto"
           referrerPolicy="no-referrer"
           className="h-full w-full object-cover object-[76%_center] lg:object-right"
