@@ -7,10 +7,12 @@ import {
   ConscriptionLawId,
   IDEOLOGY_COLORS,
   PoliticalActionType,
+  PP_COSTS,
 } from '../../game/gameTypes';
 import {
   ADOPT_SUB_IDEOLOGY_PP_COST,
   canChangeConscriptionLaw,
+  computeDailyPoliticalPowerGain,
   computeRecruitableManpower,
   DIVISION_MANPOWER_COST,
   formatManpower,
@@ -51,7 +53,10 @@ export function PoliticsManpowerPanel({
     Object.entries(player.ideologySupport) as [IdeologyFamily, number][]
   ).sort((a, b) => b[1] - a[1]);
 
-  const canRecruit = mp.availableManpower >= DIVISION_MANPOWER_COST && player.politicalPower >= 15;
+  const dailyPp = computeDailyPoliticalPowerGain(campaign, player);
+  const canRecruit =
+    mp.availableManpower >= DIVISION_MANPOWER_COST &&
+    player.politicalPower >= PP_COSTS.recruitDivision;
   const visibleSubIdeologies = getSubIdeologiesByMacroGroup(activeMacroTab);
   const activeMacroMeta = MACRO_GROUP_META[activeMacroTab];
 
@@ -146,7 +151,7 @@ export function PoliticsManpowerPanel({
               <div>
                 <span className="block text-[#8293A6]">PP / giorno</span>
                 <span className="font-mono font-semibold text-[#F5D57A] tabular-nums">
-                  +{currentSub.ppDailyBonus.toFixed(2)}
+                  +{dailyPp.toFixed(2)}
                 </span>
               </div>
             </div>
@@ -318,7 +323,8 @@ export function PoliticsManpowerPanel({
             <div className="mt-3 divide-y divide-[#1D2A3A] border border-[#1E2C3C] bg-[#0D151F]">
               {ideologyEntries.map(([fam, pct]) => {
                 const isRuling = fam === player.rulingIdeology;
-                const canTransition = !isRuling && pct >= 50 && player.politicalPower >= 75;
+                const canTransition =
+                  !isRuling && pct >= 50 && player.politicalPower >= PP_COSTS.regimeTransition;
                 return (
                   <div
                     key={fam}
@@ -343,29 +349,29 @@ export function PoliticsManpowerPanel({
                       </span>
                       <button
                         type="button"
-                        disabled={player.politicalPower < 45}
+                        disabled={player.politicalPower < PP_COSTS.boostIdeology}
                         onClick={() => onPoliticalAction('boost_ideology', fam)}
                         className={`min-h-[28px] border px-2 text-[11px] font-medium whitespace-nowrap transition-colors ${
-                          player.politicalPower >= 45
+                          player.politicalPower >= PP_COSTS.boostIdeology
                             ? 'cursor-pointer border-[#39506B] bg-[#182534] text-[#DCE4EE] hover:border-[#C89B3C]'
                             : 'cursor-not-allowed border-[#223041] bg-[#131C26] text-[#5F6F82]'
                         }`}
                       >
-                        Sostieni (+12% · 45 PP)
+                        Sostieni (+12% · {PP_COSTS.boostIdeology} PP)
                       </button>
                       {!isRuling && (
                         <button
                           type="button"
                           disabled={!canTransition}
                           onClick={() => onPoliticalAction('regime_transition', fam)}
-                          title="Richiede ≥ 50% consenso e 75 PP"
+                          title={`Richiede ≥ 50% consenso e ${PP_COSTS.regimeTransition} PP`}
                           className={`min-h-[28px] border px-2 text-[11px] font-medium whitespace-nowrap transition-colors ${
                             canTransition
                               ? 'cursor-pointer border-[#DFB963] bg-[#C89B3C] text-[#0C1219] hover:bg-[#D9AE52]'
                               : 'cursor-not-allowed border-[#223041] bg-[#131C26] text-[#5F6F82]'
                           }`}
                         >
-                          Svolta (≥50%)
+                          Svolta ({PP_COSTS.regimeTransition} PP)
                         </button>
                       )}
                     </div>
@@ -377,10 +383,10 @@ export function PoliticsManpowerPanel({
             <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
               <button
                 type="button"
-                disabled={player.politicalPower < 40}
+                disabled={player.politicalPower < PP_COSTS.propagandaRuling}
                 onClick={() => onPoliticalAction('propaganda_ruling')}
                 className={`border p-2.5 text-left text-xs transition-colors ${
-                  player.politicalPower >= 40
+                  player.politicalPower >= PP_COSTS.propagandaRuling
                     ? 'cursor-pointer border-[#31455C] bg-[#152231] hover:border-[#C89B3C]'
                     : 'cursor-not-allowed border-[#202D3C] bg-[#101822] opacity-60'
                 }`}
@@ -389,15 +395,17 @@ export function PoliticsManpowerPanel({
                 <span className="mt-0.5 block text-[11px] text-[#9FB0C2]">
                   +9% consenso · +3% stabilità
                 </span>
-                <span className="mt-1 block font-mono text-[11px] text-[#E5C068]">40 PP</span>
+                <span className="mt-1 block font-mono text-[11px] text-[#E5C068]">
+                  {PP_COSTS.propagandaRuling} PP
+                </span>
               </button>
 
               <button
                 type="button"
-                disabled={player.politicalPower < 50}
+                disabled={player.politicalPower < PP_COSTS.stabilizeCountry}
                 onClick={() => onPoliticalAction('stabilize_country')}
                 className={`border p-2.5 text-left text-xs transition-colors ${
-                  player.politicalPower >= 50
+                  player.politicalPower >= PP_COSTS.stabilizeCountry
                     ? 'cursor-pointer border-[#31455C] bg-[#152231] hover:border-[#C89B3C]'
                     : 'cursor-not-allowed border-[#202D3C] bg-[#101822] opacity-60'
                 }`}
@@ -406,15 +414,17 @@ export function PoliticsManpowerPanel({
                 <span className="mt-0.5 block text-[11px] text-[#9FB0C2]">
                   +11% Stabilità nazionale
                 </span>
-                <span className="mt-1 block font-mono text-[11px] text-[#E5C068]">50 PP</span>
+                <span className="mt-1 block font-mono text-[11px] text-[#E5C068]">
+                  {PP_COSTS.stabilizeCountry} PP
+                </span>
               </button>
 
               <button
                 type="button"
-                disabled={player.politicalPower < 50}
+                disabled={player.politicalPower < PP_COSTS.warPropaganda}
                 onClick={() => onPoliticalAction('war_propaganda')}
                 className={`border p-2.5 text-left text-xs transition-colors ${
-                  player.politicalPower >= 50
+                  player.politicalPower >= PP_COSTS.warPropaganda
                     ? 'cursor-pointer border-[#31455C] bg-[#152231] hover:border-[#C89B3C]'
                     : 'cursor-not-allowed border-[#202D3C] bg-[#101822] opacity-60'
                 }`}
@@ -423,7 +433,9 @@ export function PoliticsManpowerPanel({
                 <span className="mt-0.5 block text-[11px] text-[#9FB0C2]">
                   +12% Supporto Bellico
                 </span>
-                <span className="mt-1 block font-mono text-[11px] text-[#E5C068]">50 PP</span>
+                <span className="mt-1 block font-mono text-[11px] text-[#E5C068]">
+                  {PP_COSTS.warPropaganda} PP
+                </span>
               </button>
             </div>
           </div>
@@ -473,7 +485,8 @@ export function PoliticsManpowerPanel({
                 Recluta Nuova Divisione ({player.divisions} attive)
               </span>
               <span className="block text-[11px] text-[#9FB0C2]">
-                Costo: {formatManpower(DIVISION_MANPOWER_COST)} arruolabili · 15 PP
+                Costo: {formatManpower(DIVISION_MANPOWER_COST)} arruolabili ·{' '}
+                {PP_COSTS.recruitDivision} PP
               </span>
             </div>
             <button

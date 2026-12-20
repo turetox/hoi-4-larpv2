@@ -1462,6 +1462,18 @@ export function isStateInContinent(state: StateRecord, continent: ContinentKey):
 }
 
 /**
+ * North African nations bordering the Mediterranean Sea — included in Europa & Eurasia
+ * so Mediterranean naval, colonial, and ancient-empire campaigns span both shores seamlessly.
+ */
+export const MEDITERRANEAN_NORTH_AFRICA_SLUGS = new Set([
+  'marocco',
+  'algeria',
+  'tunisia',
+  'libia',
+  'egitto',
+]);
+
+/**
  * Determines whether a playable StateRecord belongs to a given Regional Theater Mode.
  */
 export function isStateInTheater(state: StateRecord, theater: TheaterId): boolean {
@@ -1471,6 +1483,10 @@ export function isStateInTheater(state: StateRecord, theater: TheaterId): boolea
     if (state.region === 'europa') return true;
     if (state.subRegion.includes('Caucaso')) return true;
     if (state.subRegion === 'Asia Centrale') return true;
+    // Include Mediterranean North Africa (Modern sovereign states + WW1/WW2 Mediterranean holdings)
+    if (MEDITERRANEAN_NORTH_AFRICA_SLUGS.has(state.slug)) return true;
+    if (state.slug === 'africa-francese' || state.slug === 'egitto-britannico') return true;
+    if (state.slug === 'africa-italiana' && state.subRegion === 'Africa Settentrionale') return true;
     return false;
   }
 

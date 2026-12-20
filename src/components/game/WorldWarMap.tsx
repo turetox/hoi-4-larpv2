@@ -1,5 +1,5 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { Crosshair, Minus, Plus, RotateCcw, Shield, Swords } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Crosshair, Minus, Mountain, Plus, RotateCcw, Shield, Square, Swords, Users } from 'lucide-react';
 import { IDEOLOGY_FAMILY_LABELS, RegionId } from '../../data/types';
 import {
   ArmyUnit,
@@ -10,13 +10,21 @@ import {
   POSITIONING_LABELS,
   ProvinceTile,
   TERRAIN_LABELS,
+  TERRAIN_MODIFIERS,
+  TerrainType,
   THEATER_LABELS,
   THEATER_VIEWBOXES,
 } from '../../game/gameTypes';
 import { getTerritorialPositioning } from '../../game/worldGeoData';
-import { findProvincePath, isAtWarWith } from '../../game/gameEngine';
+import {
+  estimatePathMarchDays,
+  findNearestPlayerArmyForProvince,
+  findProvincePath,
+  isAtWarWith,
+} from '../../game/gameEngine';
 import {
   getCachedEraOutlinePaths,
+  getCachedEraRegionOutlinePaths,
   getCachedTheaterBackgroundPath,
   MAP_HEIGHT,
   MAP_WIDTH,
@@ -24,21 +32,25 @@ import {
 } from '../../game/worldMapGeometry';
 import { getSubIdeologySpec } from '../../game/ideologySystem';
 import { formatContinentsSummary } from '../../game/customScenario';
+import { GRAPHICS_QUALITY_SPECS, GraphicsQuality } from '../../game/gameSettings';
 import { NationFlag } from './NationFlag';
 
 interface WorldWarMapProps {
   campaign: CampaignState;
   selectedNationSlug: string | null;
-  selectedArmyId: string | null;
+  selectedArmyIds: string[];
   lensMode: MapLensMode;
+  graphicsQuality?: GraphicsQuality;
+  hasTutorialBanner?: boolean;
   highlightedProvinceIds?: Set<string> | null;
   highlightedEmpireName?: string | null;
   onClearEmpireHighlight?: () => void;
   onOpenEmpiresPanel?: () => void;
   onChangeLensMode: (mode: MapLensMode) => void;
   onSelectNation: (slug: string) => void;
-  onSelectArmy: (armyId: string | null) => void;
-  onOrderArmyMove: (armyId: string, targetProvinceId: string) => void;
+  onSelectArmies: (armyIds: string[]) => void;
+  onOrderArmiesMove: (armyIds: string[], targetProvinceId: string) => void;
+  onStopArmies: (armyIds: string[]) => void;
   onAutoAdvanceArmies: () => void;
 }
 
@@ -84,12 +96,96 @@ const TOP_PAINT_SLUGS = new Set([
   'palestina',
 ]);
 
+function formatSignedPct(val: number): string {
+  const pct = Math.round(val * 100);
+  if (pct > 0) return `+${pct}%`;
+  return `${pct}%`;
+}
+
+/**
+ * Extracts tight [minX, minY, maxX, maxY] bounds across a list of ProvinceTiles using their actual SVG path vertices.
+ */
+function computeProvincesBounds(
+  provs: ProvinceTile[]
+): [number, number, number, number] | null {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  const numRe = /(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/g;
+
+  const acceptPt = (x: number, y: number) => {
+    // Ignore antimeridian-wrapped slivers (e.g. easternmost Chukotka at lon < -165° projecting to x < -200)
+    if (x < -12 || x > MAP_WIDTH + 12 || y < -12 || y > MAP_HEIGHT + 12) return;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  };
+
+  for (const p of provs) {
+    if (p.center) {
+      acceptPt(p.center[0], p.center[1]);
+    }
+    if (p.svgPath) {
+      numRe.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = numRe.exec(p.svgPath)) !== null) {
+        const x = Number(m[1]);
+        const y = Number(m[2]);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+        acceptPt(x, y);
+      }
+    }
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(maxX)) return null;
+  return [minX, minY, maxX, maxY];
+}
+
+/**
+ * Fits a target [x, y, w, h] box tightly to the live container aspect ratio so non-world
+ * regional theaters fill the viewport at full scale with ZERO letterboxing and ZERO stretching.
+ */
+function fitBoxToAspect(
+  box: [number, number, number, number],
+  aspect: number
+): [number, number, number, number] {
+  const safeAspect = Math.max(0.65, Math.min(3.2, aspect || 1.75));
+  const [bx, by, bw, bh] = box;
+  const cx = bx + bw / 2;
+  const cy = by + bh / 2;
+  let vw = bw;
+  let vh = bh;
+  if (vw / Math.max(1, vh) > safeAspect) {
+    vh = vw / safeAspect;
+  } else {
+    vw = vh * safeAspect;
+  }
+  return [cx - vw / 2, cy - vh / 2, vw, vh];
+}
+
+/**
+ * Generates a crisp 5-point star SVG polygon centered at (cx, cy).
+ */
+function buildStarPoints(cx: number, cy: number, outerR: number, innerR: number): string {
+  const pts: string[] = [];
+  for (let i = 0; i < 10; i++) {
+    const angle = (-Math.PI / 2) + (i * Math.PI) / 5;
+    const r = i % 2 === 0 ? outerR : innerR;
+    pts.push(`${(cx + Math.cos(angle) * r).toFixed(2)},${(cy + Math.sin(angle) * r).toFixed(2)}`);
+  }
+  return pts.join(' ');
+}
+
 function getProvinceFillColor(
   prov: ProvinceTile,
   owner: NationRuntimeState | undefined,
   campaign: CampaignState,
   lensMode: MapLensMode
 ): string {
+  if (lensMode === 'terrain') {
+    return TERRAIN_MODIFIERS[prov.terrain]?.mapColor ?? '#6E7F5B';
+  }
   if (!owner) return '#27384B';
   if (lensMode === 'ideology') {
     return getSubIdeologySpec(owner.subIdeology).color || IDEOLOGY_COLORS[owner.rulingIdeology] || '#64748B';
@@ -114,36 +210,98 @@ function getProvinceFillColor(
 export function WorldWarMap({
   campaign,
   selectedNationSlug,
-  selectedArmyId,
+  selectedArmyIds,
   lensMode,
+  graphicsQuality = 'high',
+  hasTutorialBanner = false,
   highlightedProvinceIds,
   highlightedEmpireName,
   onClearEmpireHighlight,
   onOpenEmpiresPanel,
   onChangeLensMode,
   onSelectNation,
-  onSelectArmy,
-  onOrderArmyMove,
+  onSelectArmies,
+  onOrderArmiesMove,
+  onStopArmies,
   onAutoAdvanceArmies,
 }: WorldWarMapProps) {
-  // Start focused on the active Regional Theater (or Europe/World in full-world mode)
-  const defaultViewBox = useMemo<[number, number, number, number]>(() => {
+  const qualitySpec = GRAPHICS_QUALITY_SPECS[graphicsQuality];
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [containerAspect, setContainerAspect] = useState<number>(1.72);
+  const userMovedCameraRef = useRef<boolean>(false);
+
+  // Measure live map viewport aspect ratio so every theater fills 100% of the screen cleanly
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const updateAspect = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 100 && rect.height > 100) {
+        setContainerAspect(rect.width / rect.height);
+      }
+    };
+    updateAspect();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(updateAspect);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', updateAspect);
+    return () => window.removeEventListener('resize', updateAspect);
+  }, []);
+
+  // Compute exact land-fitted viewBox for the active theater (full-size & undistorted!)
+  const theaterLandBox = useMemo<[number, number, number, number]>(() => {
     if (campaign.theater && campaign.theater !== 'world') {
+      const bounds = computeProvincesBounds(Object.values(campaign.provinces));
+      if (bounds) {
+        const [minX, minY, maxX, maxY] = bounds;
+        const spanX = Math.max(40, maxX - minX);
+        const spanY = Math.max(40, maxY - minY);
+        const padX = Math.max(10, spanX * 0.045);
+        const padY = Math.max(10, spanY * 0.045);
+        return [minX - padX, minY - padY, spanX + padX * 2, spanY + padY * 2];
+      }
       return THEATER_VIEWBOXES[campaign.theater];
     }
     const pReg = campaign.nations[campaign.playerSlug]?.region;
     if (pReg === 'europa') return REGION_PRESETS[1].viewBox;
     return REGION_PRESETS[0].viewBox;
-  }, [campaign.id]); // Only on new campaign
+  }, [campaign.id]);
+
+  const computeDefaultViewBox = useCallback(
+    (aspect: number): [number, number, number, number] => fitBoxToAspect(theaterLandBox, aspect),
+    [theaterLandBox]
+  );
 
   const [activeRegion, setActiveRegion] = useState<ViewportPreset['id']>(() =>
     campaign.theater === 'world' && campaign.nations[campaign.playerSlug]?.region === 'europa'
       ? 'europa'
       : 'world'
   );
-  const [viewBox, setViewBox] = useState<[number, number, number, number]>(defaultViewBox);
+  const [viewBox, setViewBox] = useState<[number, number, number, number]>(() =>
+    computeDefaultViewBox(1.72)
+  );
   const [hoveredProvId, setHoveredProvId] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+
+  // Reset camera when starting a new campaign / switching theater
+  useEffect(() => {
+    userMovedCameraRef.current = false;
+    setViewBox(computeDefaultViewBox(containerAspect));
+    setActiveRegion(
+      campaign.theater === 'world' && campaign.nations[campaign.playerSlug]?.region === 'europa'
+        ? 'europa'
+        : 'world'
+    );
+  }, [campaign.id]);
+
+  // Refit initial camera cleanly once the real viewport size arrives (if user hasn't panned yet)
+  useEffect(() => {
+    if (!userMovedCameraRef.current) {
+      setViewBox(computeDefaultViewBox(containerAspect));
+    }
+  }, [containerAspect, computeDefaultViewBox]);
 
   const svgRef = useRef<SVGSVGElement | null>(null);
   const dragStartRef = useRef<{
@@ -168,31 +326,55 @@ export function WorldWarMap({
     () => provincesList.filter((p) => MICROSTATE_SLUGS.has(p.ownerSlug)),
     [provincesList]
   );
-  const selectedArmy: ArmyUnit | null = useMemo(
-    () => (selectedArmyId ? campaign.armies.find((a) => a.id === selectedArmyId) ?? null : null),
-    [campaign.armies, selectedArmyId]
+  const playerArmies = useMemo(
+    () => campaign.armies.filter((a) => a.ownerSlug === player.slug),
+    [campaign.armies, player.slug]
   );
 
-  // Highlight provinces reachable in 1 step or by war path when an army is selected
+  const selectedArmyIdSet = useMemo(() => new Set(selectedArmyIds), [selectedArmyIds]);
+
+  const selectedArmies = useMemo(
+    () => playerArmies.filter((a) => selectedArmyIdSet.has(a.id)),
+    [playerArmies, selectedArmyIdSet]
+  );
+
+  const selectedArmy: ArmyUnit | null = selectedArmies[0] ?? null;
+
+  // Highlight provinces reachable for any currently selected army (own, allied, or warring enemy tiles)
   const reachablePreviewSet = useMemo(() => {
     const set = new Set<string>();
-    if (!selectedArmy) return set;
-    const curr = campaign.provinces[selectedArmy.provinceId];
-    if (!curr) return set;
-    for (const nid of curr.neighbors) {
-      const np = campaign.provinces[nid];
-      if (!np) continue;
+    if (selectedArmies.length === 0) return set;
+    for (const p of provincesList) {
       if (
-        np.ownerSlug === selectedArmy.ownerSlug ||
-        np.controllerSlug === selectedArmy.ownerSlug ||
-        isAtWarWith(campaign, selectedArmy.ownerSlug, np.controllerSlug) ||
-        isAtWarWith(campaign, selectedArmy.ownerSlug, np.ownerSlug)
+        p.ownerSlug === player.slug ||
+        p.controllerSlug === player.slug ||
+        isAtWarWith(campaign, player.slug, p.controllerSlug) ||
+        isAtWarWith(campaign, player.slug, p.ownerSlug) ||
+        campaign.nations[p.controllerSlug]?.puppetOf === player.slug
       ) {
-        set.add(nid);
+        set.add(p.id);
       }
     }
     return set;
-  }, [campaign, selectedArmy]);
+  }, [campaign, player.slug, provincesList, selectedArmies.length]);
+
+  // Live hover path previews for all selected armies -> hovered province
+  const hoverPathPreviews = useMemo(() => {
+    if (!hoveredProvId || selectedArmies.length === 0) return [];
+    const list: { army: ArmyUnit; path: string[]; days: number }[] = [];
+    for (const army of selectedArmies) {
+      if (army.provinceId === hoveredProvId) continue;
+      const path = findProvincePath(campaign, army.ownerSlug, army.provinceId, hoveredProvId);
+      if (path.length > 0) {
+        list.push({
+          army,
+          path,
+          days: estimatePathMarchDays(campaign.provinces, path),
+        });
+      }
+    }
+    return list;
+  }, [campaign, hoveredProvId, selectedArmies]);
 
   // Compute dynamic label centers per active nation based on its owned provinces
   const nationLabelAnchors = useMemo(() => {
@@ -250,6 +432,44 @@ export function WorldWarMap({
     return list;
   }, [campaign.era, campaign.theater, customCacheSuffix, campaign.nations, provincesList]);
 
+  const regionOutlineEntries = useMemo(() => {
+    const cached = getCachedEraRegionOutlinePaths(
+      campaign.era,
+      campaign.theater ?? 'world',
+      customCacheSuffix
+    );
+    if (!cached) return [];
+    const activeRegionIds = new Set<string>();
+    for (const p of provincesList) {
+      if (p.regionId) activeRegionIds.add(p.regionId);
+    }
+    const list: { regionId: string; d: string }[] = [];
+    for (const [regionId, d] of Object.entries(cached)) {
+      if (!d || !activeRegionIds.has(regionId)) continue;
+      list.push({ regionId, d });
+    }
+    return list;
+  }, [campaign.era, campaign.theater, customCacheSuffix, provincesList]);
+
+  const regionStatsById = useMemo(() => {
+    const map: Record<string, { tileCount: number; totalVp: number; regionName: string }> = {};
+    for (const p of provincesList) {
+      const key = p.regionId || p.id;
+      const prev = map[key];
+      if (prev) {
+        prev.tileCount += 1;
+        prev.totalVp += p.victoryPoints;
+      } else {
+        map[key] = {
+          tileCount: 1,
+          totalVp: p.victoryPoints,
+          regionName: p.regionName || p.name,
+        };
+      }
+    }
+    return map;
+  }, [provincesList]);
+
   const backgroundLandPath = useMemo(
     () =>
       campaign.theater && campaign.theater !== 'world'
@@ -291,20 +511,47 @@ export function WorldWarMap({
       (w.defenders ?? [w.defenderSlug]).includes(player.slug)
   );
 
+  const clampViewBox = useCallback(
+    (nx: number, ny: number, nw: number, nh: number): [number, number, number, number] => {
+      const marginX = Math.max(120, nw * 0.25);
+      const marginY = Math.max(90, nh * 0.25);
+      const minX = -marginX;
+      const maxX = MAP_WIDTH + marginX - nw;
+      const minY = -marginY;
+      const maxY = MAP_HEIGHT + marginY - nh;
+      const cx = maxX >= minX ? Math.max(minX, Math.min(maxX, nx)) : (MAP_WIDTH - nw) / 2;
+      const cy = maxY >= minY ? Math.max(minY, Math.min(maxY, ny)) : (MAP_HEIGHT - nh) / 2;
+      return [cx, cy, nw, nh];
+    },
+    []
+  );
+
   const handlePreset = (preset: ViewportPreset) => {
+    userMovedCameraRef.current = true;
     setActiveRegion(preset.id);
-    setViewBox(preset.viewBox);
+    setViewBox(fitBoxToAspect(preset.viewBox, containerAspect));
+  };
+
+  const handleResetTheaterView = () => {
+    userMovedCameraRef.current = false;
+    if (campaign.theater && campaign.theater !== 'world') {
+      setViewBox(computeDefaultViewBox(containerAspect));
+    } else {
+      setActiveRegion('world');
+      setViewBox(fitBoxToAspect(REGION_PRESETS[0].viewBox, containerAspect));
+    }
   };
 
   const handleZoom = (factor: number) => {
+    userMovedCameraRef.current = true;
+    const safeAspect = Math.max(0.65, Math.min(3.2, containerAspect || 1.72));
+    const maxW = Math.max(MAP_WIDTH, MAP_HEIGHT * safeAspect * 1.15);
     setViewBox(([vx, vy, vw, vh]) => {
-      const nextW = Math.max(85, Math.min(MAP_WIDTH, vw * factor));
-      const nextH = nextW / 2;
+      const nextW = Math.max(75, Math.min(maxW, vw * factor));
+      const nextH = nextW / safeAspect;
       const cx = vx + vw / 2;
       const cy = vy + vh / 2;
-      const nextX = Math.max(0, Math.min(MAP_WIDTH - nextW, cx - nextW / 2));
-      const nextY = Math.max(0, Math.min(MAP_HEIGHT - nextH, cy - nextH / 2));
-      return [nextX, nextY, nextW, nextH];
+      return clampViewBox(cx - nextW / 2, cy - nextH / 2, nextW, nextH);
     });
   };
 
@@ -330,20 +577,20 @@ export function WorldWarMap({
     const dyPx = e.clientY - drag.clientY;
     if (!drag.moved && Math.hypot(dxPx, dyPx) < 6) return;
     drag.moved = true;
+    userMovedCameraRef.current = true;
     setIsDragging(true);
 
     const rect = svgRef.current.getBoundingClientRect();
     const scaleX = drag.startVb[2] / Math.max(1, rect.width);
     const scaleY = drag.startVb[3] / Math.max(1, rect.height);
-    const nextX = Math.max(
-      0,
-      Math.min(MAP_WIDTH - drag.startVb[2], drag.startVb[0] - dxPx * scaleX)
+    setViewBox(
+      clampViewBox(
+        drag.startVb[0] - dxPx * scaleX,
+        drag.startVb[1] - dyPx * scaleY,
+        drag.startVb[2],
+        drag.startVb[3]
+      )
     );
-    const nextY = Math.max(
-      0,
-      Math.min(MAP_HEIGHT - drag.startVb[3], drag.startVb[1] - dyPx * scaleY)
-    );
-    setViewBox([nextX, nextY, drag.startVb[2], drag.startVb[3]]);
   };
 
   const handlePointerUp = () => {
@@ -356,28 +603,34 @@ export function WorldWarMap({
   const handleProvinceClick = (prov: ProvinceTile) => {
     if (isDragging) return;
 
-    // If a player army is selected, try ordering it to march to this province!
-    if (selectedArmy) {
-      const path = findProvincePath(
-        campaign,
-        selectedArmy.ownerSlug,
-        selectedArmy.provinceId,
-        prov.id
-      );
-      if (path.length > 0) {
-        onOrderArmyMove(selectedArmy.id, prov.id);
-        return;
+    // If one or more player armies are selected, try ordering ALL of them to march here!
+    if (selectedArmies.length > 0) {
+      const movableIds = selectedArmies
+        .filter((a) => {
+          if (a.provinceId === prov.id) return true;
+          return findProvincePath(campaign, a.ownerSlug, a.provinceId, prov.id).length > 0;
+        })
+        .map((a) => a.id);
+
+      if (movableIds.length > 0) {
+        // Clicking the tile where the single selected army already sits and has no path: switch or stop
+        const allAlreadyHereIdle =
+          movableIds.length === selectedArmies.length &&
+          selectedArmies.every((a) => a.provinceId === prov.id && a.path.length === 0);
+        if (!allAlreadyHereIdle) {
+          onOrderArmiesMove(movableIds, prov.id);
+          return;
+        }
       }
+
       // Clicked own province with another army? Switch selection
-      const ownArmyHere = campaign.armies.find(
-        (a) => a.ownerSlug === player.slug && a.provinceId === prov.id
-      );
+      const ownArmyHere = playerArmies.find((a) => a.provinceId === prov.id);
       if (ownArmyHere) {
-        onSelectArmy(ownArmyHere.id);
+        onSelectArmies([ownArmyHere.id]);
         return;
       }
       // Otherwise clear army selection and inspect clicked foreign nation
-      onSelectArmy(null);
+      onSelectArmies([]);
       if (prov.ownerSlug !== player.slug) {
         onSelectNation(prov.ownerSlug);
       }
@@ -386,33 +639,66 @@ export function WorldWarMap({
 
     // No army selected: clicking own province with army selects that army; clicking foreign opens Diplomacy!
     if (prov.ownerSlug === player.slug || prov.controllerSlug === player.slug) {
-      const ownArmyHere = campaign.armies.find(
-        (a) => a.ownerSlug === player.slug && a.provinceId === prov.id
-      );
+      const ownArmyHere = playerArmies.find((a) => a.provinceId === prov.id);
       if (ownArmyHere) {
-        onSelectArmy(ownArmyHere.id);
+        onSelectArmies([ownArmyHere.id]);
         return;
       }
     }
     onSelectNation(prov.ownerSlug);
   };
 
+  // Effortless RTS / HOI4 Right-Click to Move: dispatches selected armies, or nearest idle player army!
+  const handleProvinceContextMenu = (e: React.MouseEvent, prov: ProvinceTile) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (selectedArmies.length > 0) {
+      const movableIds = selectedArmies
+        .filter(
+          (a) =>
+            a.provinceId === prov.id ||
+            findProvincePath(campaign, a.ownerSlug, a.provinceId, prov.id).length > 0
+        )
+        .map((a) => a.id);
+      if (movableIds.length > 0) {
+        onOrderArmiesMove(movableIds, prov.id);
+      }
+      return;
+    }
+    const nearest = findNearestPlayerArmyForProvince(campaign, prov.id);
+    if (nearest) {
+      onSelectArmies([nearest.id]);
+      onOrderArmiesMove([nearest.id], prov.id);
+    }
+  };
+
+  const centerOnProvince = (provId: string) => {
+    const prov = campaign.provinces[provId];
+    if (!prov) return;
+    userMovedCameraRef.current = true;
+    const safeAspect = Math.max(0.65, Math.min(3.2, containerAspect || 1.72));
+    const w = Math.min(viewBox[2], 320);
+    const h = w / safeAspect;
+    setViewBox(clampViewBox(prov.center[0] - w / 2, prov.center[1] - h / 2, w, h));
+  };
+
   // Focus camera on a chosen diplomacy nation when selected from dropdown
   const handleDropdownSelect = (slug: string) => {
-    onSelectArmy(null);
+    onSelectArmies([]);
     onSelectNation(slug);
     const anchor = nationLabelAnchors.find((a) => a.nation.slug === slug);
     if (anchor) {
+      userMovedCameraRef.current = true;
+      const safeAspect = Math.max(0.65, Math.min(3.2, containerAspect || 1.72));
       const w = Math.min(viewBox[2], 260);
-      const h = w / 2;
-      const nx = Math.max(0, Math.min(MAP_WIDTH - w, anchor.x - w / 2));
-      const ny = Math.max(0, Math.min(MAP_HEIGHT - h, anchor.y - h / 2));
-      setViewBox([nx, ny, w, h]);
+      const h = w / safeAspect;
+      setViewBox(clampViewBox(anchor.x - w / 2, anchor.y - h / 2, w, h));
     }
   };
 
   return (
     <div
+      ref={containerRef}
       data-testid="world-war-map"
       className="relative h-full w-full overflow-hidden bg-[#0A1624] select-none"
     >
@@ -421,6 +707,8 @@ export function WorldWarMap({
         viewBox={`${viewBox[0]} ${viewBox[1]} ${viewBox[2]} ${viewBox[3]}`}
         role="img"
         aria-label="Mappa Strategica Mondiale con confini realistici e appezzamenti di terreno"
+        data-graphics-quality={graphicsQuality}
+        shapeRendering={qualitySpec.svgShapeRendering}
         className={`h-full w-full ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
         preserveAspectRatio="xMidYMid meet"
         onWheel={handleWheel}
@@ -428,6 +716,7 @@ export function WorldWarMap({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerLeave={handlePointerUp}
+        onContextMenu={(e) => e.preventDefault()}
       >
         <defs>
           {/* Cartographic Ocean Graticule */}
@@ -477,18 +766,46 @@ export function WorldWarMap({
           >
             <path d="M 0 1 L 10 5 L 0 9 z" fill="#F87171" />
           </marker>
+          <marker
+            id="naval-arrow-player"
+            viewBox="0 0 10 10"
+            refX="7"
+            refY="5"
+            markerWidth="5.5"
+            markerHeight="5.5"
+            orient="auto-start-reverse"
+          >
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#38BDF8" />
+          </marker>
+          <marker
+            id="naval-arrow-enemy"
+            viewBox="0 0 10 10"
+            refX="7"
+            refY="5"
+            markerWidth="5"
+            markerHeight="5"
+            orient="auto-start-reverse"
+          >
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#FB7185" />
+          </marker>
         </defs>
 
-        {/* Deep Naval Ocean Canvas */}
-        <rect x="0" y="0" width={MAP_WIDTH} height={MAP_HEIGHT} fill="#0B1929" />
-        <rect x="0" y="0" width={MAP_WIDTH} height={MAP_HEIGHT} fill="url(#ocean-grid)" />
+        {/* Expanded Seamless Naval Ocean Canvas (zero blank margins when aspect-fitting or panning) */}
+        <rect x="-800" y="-800" width={MAP_WIDTH + 1600} height={MAP_HEIGHT + 1600} fill="#0B1929" />
+        <rect
+          x="-800"
+          y="-800"
+          width={MAP_WIDTH + 1600}
+          height={MAP_HEIGHT + 1600}
+          fill="url(#ocean-grid)"
+        />
 
         {/* Equator subtle cartographic rule (dynamically positioned for each theater projection) */}
-        {equatorY > 10 && equatorY < MAP_HEIGHT - 10 && (
+        {equatorY > -100 && equatorY < MAP_HEIGHT + 100 && (
           <line
-            x1="0"
+            x1="-800"
             y1={equatorY}
-            x2={MAP_WIDTH}
+            x2={MAP_WIDTH + 800}
             y2={equatorY}
             stroke="#1C3550"
             strokeWidth="0.65"
@@ -518,48 +835,60 @@ export function WorldWarMap({
             const isPlayerOwned = prov.ownerSlug === player.slug;
             const isHovered = prov.id === hoveredProvId;
             const isReachable = reachablePreviewSet.has(prov.id);
-            const isInSelectedPath = selectedArmy?.path.includes(prov.id) ?? false;
+            const isInSelectedPath = selectedArmies.some((a) => a.path.includes(prov.id));
 
             const fill = getProvinceFillColor(prov, owner, campaign, lensMode);
             const borderRedrawn = prov.ownerSlug !== prov.originalSlug;
+            const isSameHoveredRegion =
+              Boolean(hoveredProvId) &&
+              !isHovered &&
+              Boolean(prov.regionId) &&
+              prov.regionId === campaign.provinces[hoveredProvId!]?.regionId;
             const strokeColor = isHovered
               ? '#FFF5D1'
               : isInSelectedPath
                 ? '#F5D57A'
-                : isReachable
+                : isSameHoveredRegion
                   ? '#93C5FD'
-                  : isSelectedNation
-                    ? '#E2E8F0'
-                    : isPlayerOwned
-                      ? '#D6B35E'
-                      : '#0F1B29';
+                  : isReachable && selectedArmies.length > 0
+                    ? '#7DD3FC'
+                    : isSelectedNation
+                      ? '#CBD5E1'
+                      : isPlayerOwned
+                        ? '#D6B35E'
+                        : '#0F1B29';
 
             const strokeW =
               (isHovered || isInSelectedPath
-                ? 1.5
-                : borderRedrawn
-                  ? 0.9
-                  : isSelectedNation || isPlayerOwned
-                    ? 0.55
-                    : 0.36) / Math.pow(zoomScale, 0.55);
+                ? 1.45
+                : isSameHoveredRegion
+                  ? 0.55
+                  : borderRedrawn
+                    ? 0.85
+                    : isSelectedNation || isPlayerOwned
+                      ? 0.36
+                      : 0.25) / Math.pow(zoomScale, 0.55);
 
             const strokeOpacity =
               isHovered || isInSelectedPath || isReachable || borderRedrawn
                 ? 0.96
-                : isSelectedNation || isPlayerOwned
-                  ? 0.58
-                  : 0.42;
+                : isSameHoveredRegion
+                  ? 0.65
+                  : isSelectedNation || isPlayerOwned
+                    ? 0.44
+                    : 0.34;
 
             return (
               <g
                 key={prov.id}
                 onClick={() => handleProvinceClick(prov)}
+                onContextMenu={(e) => handleProvinceContextMenu(e, prov)}
                 onMouseEnter={() => setHoveredProvId(prov.id)}
                 onMouseLeave={() => setHoveredProvId((prev) => (prev === prov.id ? null : prev))}
-                style={{ cursor: selectedArmy ? 'crosshair' : 'pointer' }}
+                style={{ cursor: selectedArmies.length > 0 ? 'crosshair' : 'pointer' }}
                 role="button"
                 tabIndex={0}
-                aria-label={`Appezzamento ${prov.name} (${owner?.name ?? prov.ownerSlug}${isOccupied ? `, occupato da ${campaign.nations[prov.controllerSlug]?.name ?? prov.controllerSlug}` : ''})`}
+                aria-label={`Tile ${prov.name} — Regione ${prov.regionName || prov.name} (${owner?.name ?? prov.ownerSlug}${isOccupied ? `, occupato da ${campaign.nations[prov.controllerSlug]?.name ?? prov.controllerSlug}` : ''})`}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
@@ -570,7 +899,15 @@ export function WorldWarMap({
                 <path
                   d={prov.svgPath}
                   fill={fill}
-                  fillOpacity={isHovered ? 0.96 : isSelectedNation || isPlayerOwned ? 0.9 : 0.8}
+                  fillOpacity={
+                    isHovered
+                      ? 0.97
+                      : isSameHoveredRegion
+                        ? 0.91
+                        : isSelectedNation || isPlayerOwned
+                          ? 0.88
+                          : 0.79
+                  }
                   stroke={strokeColor}
                   strokeOpacity={strokeOpacity}
                   strokeWidth={strokeW}
@@ -594,6 +931,26 @@ export function WorldWarMap({
             );
           })}
         </g>
+
+        {/* LAYER 1A-REGIONS: Real Administrative/Geographic Region Borders (intermediate weight between sub-tiles & nations) */}
+        {regionOutlineEntries.length > 0 && (
+          <g style={{ pointerEvents: 'none' }}>
+            {regionOutlineEntries.map(({ regionId, d }) => {
+              const isHoveredRegion = Boolean(hoveredProvId) && campaign.provinces[hoveredProvId!]?.regionId === regionId;
+              return (
+                <path
+                  key={`reg_outline_${regionId}`}
+                  d={d}
+                  fill="none"
+                  stroke={isHoveredRegion ? '#93C5FD' : '#08121D'}
+                  strokeWidth={(isHoveredRegion ? 1.25 : 0.64) / Math.pow(zoomScale, 0.55)}
+                  strokeOpacity={isHoveredRegion ? 0.92 : 0.62}
+                  strokeLinejoin="round"
+                />
+              );
+            })}
+          </g>
+        )}
 
         {/* LAYER 1A-EMPIRE: Golden Historical Empire Target Borders Overlay (from Imperi Formabili) */}
         {highlightedProvinceIds && highlightedProvinceIds.size > 0 && (
@@ -719,6 +1076,93 @@ export function WorldWarMap({
                 />
               );
             })}
+
+          {/* LIVE HOVER MARCH PREVIEW ARROWS (before clicking!) */}
+          {hoverPathPreviews.map(({ army, path }) => {
+            const startProv = campaign.provinces[army.provinceId];
+            if (!startProv) return null;
+            const pts: [number, number][] = [startProv.center];
+            for (const pid of path) {
+              const p = campaign.provinces[pid];
+              if (p) pts.push(p.center);
+            }
+            if (pts.length < 2) return null;
+            const d = pts
+              .map((pt, idx) => `${idx === 0 ? 'M' : 'L'}${pt[0]},${pt[1]}`)
+              .join(' ');
+            return (
+              <path
+                key={`hover_preview_${army.id}`}
+                d={d}
+                fill="none"
+                stroke="#38BDF8"
+                strokeOpacity={0.92}
+                strokeWidth={2.0 / Math.pow(zoomScale, 0.6)}
+                strokeDasharray={`${3.2 / Math.pow(zoomScale, 0.5)} ${2.4 / Math.pow(zoomScale, 0.5)}`}
+                markerEnd="url(#naval-arrow-player)"
+              />
+            );
+          })}
+
+          {/* Active Naval Invasion Sea-Lane Arcs & Amphibious Convoy Badges */}
+          {(campaign.navalInvasions ?? []).map((inv) => {
+            const origin = campaign.provinces[inv.originProvinceId];
+            const target = campaign.provinces[inv.targetProvinceId];
+            if (!origin || !target) return null;
+            const [x1, y1] = origin.center;
+            const [x2, y2] = target.center;
+            const dx = x2 - x1;
+            const dy = y2 - y1;
+            const dist = Math.max(1, Math.hypot(dx, dy));
+            const curveLift = Math.min(48, Math.max(10, dist * 0.24));
+            const mx = (x1 + x2) / 2 - (dy / dist) * curveLift;
+            const my = (y1 + y2) / 2 + (dx / dist) * curveLift;
+
+            const progress = Math.max(
+              0.08,
+              Math.min(0.92, (inv.daysTotal - inv.daysRemaining) / Math.max(1, inv.daysTotal))
+            );
+            const t = progress;
+            const shipX = (1 - t) * (1 - t) * x1 + 2 * (1 - t) * t * mx + t * t * x2;
+            const shipY = (1 - t) * (1 - t) * y1 + 2 * (1 - t) * t * my + t * t * y2;
+
+            const isMine = inv.ownerSlug === player.slug;
+            const s = 1 / Math.pow(zoomScale, 0.65);
+
+            return (
+              <g key={`naval_${inv.id}`}>
+                <path
+                  d={`M ${x1} ${y1} Q ${mx} ${my} ${x2} ${y2}`}
+                  fill="none"
+                  stroke={isMine ? '#38BDF8' : '#FB7185'}
+                  strokeWidth={(isMine ? 2.2 : 1.7) * s}
+                  strokeDasharray={`${5 * s} ${3 * s}`}
+                  markerEnd={isMine ? 'url(#naval-arrow-player)' : 'url(#naval-arrow-enemy)'}
+                />
+                <rect
+                  x={shipX - 11 * s}
+                  y={shipY - 5.2 * s}
+                  width={22 * s}
+                  height={10.4 * s}
+                  rx={1.8 * s}
+                  fill={isMine ? '#0C2D48' : '#4C1420'}
+                  stroke={isMine ? '#7DD3FC' : '#FDA4AF'}
+                  strokeWidth={1.0 * s}
+                />
+                <text
+                  x={shipX}
+                  y={shipY + 2.1 * s}
+                  textAnchor="middle"
+                  fill="#F0F9FF"
+                  fontSize={5.4 * s}
+                  fontWeight={700}
+                  fontFamily="ui-monospace, monospace"
+                >
+                  ⚓{inv.divisions}·{inv.daysRemaining}g
+                </text>
+              </g>
+            );
+          })}
         </g>
 
         {/* LAYER 3: Nation Labels & Province Sub-Names (Non-Interactive, zero-overlap vertical bands) */}
@@ -730,31 +1174,42 @@ export function WorldWarMap({
             const isMicrostate =
               MICROSTATE_SLUGS.has(nation.slug) || (nation.powerScore < 20 && provCount === 1);
 
+            const isWideEurasia = campaign.theater === 'europa_eurasia';
             const showLabel = isMicrostate
               ? isPlayer || isSelected || isWarEnemy || effectiveZoom >= 12
-              : isPlayer ||
-                isSelected ||
-                isWarEnemy ||
-                isRegionalTheater ||
-                effectiveZoom >= 4.2 ||
-                (effectiveZoom >= 2.2 && (nation.powerScore >= 40 || provCount >= 2)) ||
-                (effectiveZoom < 2.2 && (nation.powerScore >= 62 || provCount >= 4));
+              : isWideEurasia && zoomScale < 1.45
+                ? isPlayer ||
+                  isSelected ||
+                  isWarEnemy ||
+                  provCount >= 3 ||
+                  nation.powerScore >= 52
+                : isPlayer ||
+                  isSelected ||
+                  isWarEnemy ||
+                  isRegionalTheater ||
+                  effectiveZoom >= 4.2 ||
+                  (effectiveZoom >= 2.2 && (nation.powerScore >= 40 || provCount >= 2)) ||
+                  (effectiveZoom < 2.2 && (nation.powerScore >= 62 || provCount >= 4));
 
             if (!showLabel) return null;
             const fontSize =
-              (isRegionalTheater
+              (isWideEurasia && zoomScale < 1.6
                 ? isPlayer || nation.powerScore >= 65
-                  ? 11
-                  : 9
-                : isPlayer || nation.powerScore >= 75
-                  ? 9.5
-                  : 7.6) / Math.pow(zoomScale, 0.62);
+                  ? 8.8
+                  : 7.0
+                : isRegionalTheater
+                  ? isPlayer || nation.powerScore >= 65
+                    ? 11
+                    : 9
+                  : isPlayer || nation.powerScore >= 75
+                    ? 9.5
+                    : 7.6) / Math.pow(zoomScale, 0.62);
 
             return (
               <text
                 key={`lbl_${nation.slug}`}
                 x={x}
-                y={y - (isRegionalTheater ? 10.5 : 9.2) / Math.pow(zoomScale, 0.65)}
+                y={y - (isWideEurasia && zoomScale < 1.6 ? 7.8 : isRegionalTheater ? 10.5 : 9.2) / Math.pow(zoomScale, 0.65)}
                 textAnchor="middle"
                 fill={isPlayer ? '#FFF4CC' : isWarEnemy ? '#FECACA' : '#E8EEF5'}
                 fontSize={fontSize}
@@ -763,7 +1218,7 @@ export function WorldWarMap({
                 style={{
                   paintOrder: 'stroke',
                   stroke: '#07111C',
-                  strokeWidth: 2.4 / Math.pow(zoomScale, 0.62),
+                  strokeWidth: 2.2 / Math.pow(zoomScale, 0.62),
                 }}
               >
                 {nation.name}
@@ -771,36 +1226,100 @@ export function WorldWarMap({
             );
           })}
 
-          {/* Province Sub-Names when zoomed into a theater (sits cleanly BELOW army counters) */}
-          {effectiveZoom >= 6.2 &&
-            provincesList.map((prov) => {
-              const owner = campaign.nations[prov.ownerSlug];
-              if (
-                owner &&
-                (MICROSTATE_SLUGS.has(owner.slug) || owner.powerScore < 20) &&
-                effectiveZoom < 12
-              ) {
-                return null;
-              }
-              return (
-                <text
-                  key={`plbl_${prov.id}`}
-                  x={prov.center[0]}
-                  y={prov.center[1] + 9.4 / Math.pow(zoomScale, 0.65)}
-                  textAnchor="middle"
-                  fill="#C4D3E3"
-                  fillOpacity="0.88"
-                  fontSize={5.0 / Math.pow(zoomScale, 0.62)}
-                  style={{
-                    paintOrder: 'stroke',
-                    stroke: '#071019',
-                    strokeWidth: 1.4 / Math.pow(zoomScale, 0.62),
-                  }}
-                >
-                  {prov.name.split(' (')[0]}
-                </text>
-              );
-            })}
+          {/* LAYER 3B: Capital Stars (★), Major City Markers (■) & Every-Division City Dots (●) */}
+          {provincesList.map((prov) => {
+            const owner = campaign.nations[prov.ownerSlug];
+            if (!owner || owner.annexedBy) return null;
+            const isMicro = MICROSTATE_SLUGS.has(owner.slug);
+            if (isMicro && effectiveZoom < 12) return null;
+
+            const s = 1 / Math.pow(zoomScale, 0.62);
+            const cities = prov.cities ?? [];
+            const mainCity = cities.find((c) => c.isCapital) ?? cities[0];
+            if (!mainCity) return null;
+
+            const qZoom = effectiveZoom + qualitySpec.cityLabelZoomBoost;
+            const showCapitalStar =
+              prov.isCapital &&
+              (isRegionalTheater ||
+                effectiveZoom >= 2.2 ||
+                owner.slug === player.slug ||
+                owner.powerScore >= 52);
+            const showMajorCityMarker =
+              !prov.isCapital &&
+              prov.victoryPoints >= 6 &&
+              (qZoom >= 3.4 || (isRegionalTheater && prov.victoryPoints >= 8));
+            const showDivisionCityMarker =
+              !prov.isCapital &&
+              !showMajorCityMarker &&
+              (qZoom >= 4.9 || (isRegionalTheater && qZoom >= 3.8));
+
+            if (!showCapitalStar && !showMajorCityMarker && !showDivisionCityMarker) return null;
+
+            const markerX = prov.center[0] - (prov.isCapital ? 5.2 : 0) * s;
+            const markerY = prov.center[1] + (prov.isCapital ? 6.8 : 4.2) * s;
+            const showCityText =
+              (prov.isCapital && (qZoom >= 3.6 || (isRegionalTheater && owner.powerScore >= 36))) ||
+              (showMajorCityMarker && qZoom >= 5.2) ||
+              (showDivisionCityMarker && qZoom >= 6.8);
+
+            return (
+              <g key={`city_vp_${prov.id}`}>
+                {showCapitalStar ? (
+                  <polygon
+                    points={buildStarPoints(markerX, markerY, 3.6 * s, 1.55 * s)}
+                    fill="#FACC15"
+                    stroke="#1C1404"
+                    strokeWidth={0.75 * s}
+                  />
+                ) : showMajorCityMarker ? (
+                  <rect
+                    x={markerX - 1.65 * s}
+                    y={markerY - 1.65 * s}
+                    width={3.3 * s}
+                    height={3.3 * s}
+                    fill={prov.victoryPoints >= 10 ? '#FDE68A' : '#E2E8F0'}
+                    stroke="#0A131E"
+                    strokeWidth={0.65 * s}
+                  />
+                ) : (
+                  <circle
+                    cx={markerX}
+                    cy={markerY}
+                    r={1.25 * s}
+                    fill="#CBD5E1"
+                    fillOpacity={0.86}
+                    stroke="#0A131E"
+                    strokeWidth={0.5 * s}
+                  />
+                )}
+                {showCityText && (
+                  <text
+                    x={markerX + (prov.isCapital ? 4.8 : showMajorCityMarker ? 3.1 : 2.3) * s}
+                    y={markerY + 1.5 * s}
+                    textAnchor="start"
+                    fill={
+                      prov.isCapital
+                        ? '#FDE68A'
+                        : showMajorCityMarker
+                          ? '#D5E0EC'
+                          : '#B7C7D8'
+                    }
+                    fillOpacity={prov.isCapital ? 0.96 : showMajorCityMarker ? 0.88 : 0.82}
+                    fontSize={(prov.isCapital ? 5.1 : showMajorCityMarker ? 4.3 : 3.6) * s}
+                    fontWeight={prov.isCapital ? 700 : 500}
+                    style={{
+                      paintOrder: 'stroke',
+                      stroke: '#071019',
+                      strokeWidth: (showDivisionCityMarker ? 1.15 : 1.4) * s,
+                    }}
+                  >
+                    {mainCity.name} ({prov.victoryPoints})
+                  </text>
+                )}
+              </g>
+            );
+          })}
         </g>
 
         {/* LAYER 4: Physical On-Map Army Counters (HoI4 NATO-style Division Chits) */}
@@ -812,7 +1331,7 @@ export function WorldWarMap({
             return unitList.map((army, idx) => {
               const isMine = army.ownerSlug === player.slug;
               const isEnemy = isAtWarWith(campaign, player.slug, army.ownerSlug);
-              const isSelected = army.id === selectedArmyId;
+              const isSelected = selectedArmyIdSet.has(army.id);
               const owner = campaign.nations[army.ownerSlug];
               // Suppress microstate neutral counters at low/mid zoom to keep Europe & Balkans crisp
               if (
@@ -824,10 +1343,12 @@ export function WorldWarMap({
               ) {
                 return null;
               }
-              // Show player armies, warring armies, all armies in enlarged regional theaters, and major armies in world mode
+              // Show player armies, warring armies, all armies in enlarged regional theaters, and major armies in world/wide Eurasia overview
+              const isWideEurasiaOverview = campaign.theater === 'europa_eurasia' && zoomScale < 1.5;
+              if (!isMine && !isEnemy && isWideEurasiaOverview && army.divisions < 7) return null;
               if (!isMine && !isEnemy && !isRegionalTheater && zoomScale < 3.0 && army.divisions < 10) return null;
 
-              const s = 1 / Math.pow(zoomScale, 0.68);
+              const s = (isWideEurasiaOverview ? 0.78 : 1) / Math.pow(zoomScale, 0.68);
               const w = 15.5 * s;
               const h = 9.5 * s;
               const offsetX = (idx - (unitList.length - 1) / 2) * (w * 0.9);
@@ -854,14 +1375,25 @@ export function WorldWarMap({
                     e.stopPropagation();
                     if (isDragging) return;
                     if (isMine) {
-                      onSelectArmy(isSelected ? null : army.id);
-                    } else if (selectedArmy) {
-                      // Attack this enemy army's province!
-                      onOrderArmyMove(selectedArmy.id, prov.id);
+                      if (e.shiftKey) {
+                        const next = isSelected
+                          ? selectedArmyIds.filter((id) => id !== army.id)
+                          : [...selectedArmyIds, army.id];
+                        onSelectArmies(next);
+                      } else {
+                        onSelectArmies(isSelected && selectedArmyIds.length === 1 ? [] : [army.id]);
+                      }
+                    } else if (selectedArmies.length > 0) {
+                      // Attack this enemy army's province with ALL selected armies!
+                      onOrderArmiesMove(
+                        selectedArmies.map((a) => a.id),
+                        prov.id
+                      );
                     } else {
                       onSelectNation(army.ownerSlug);
                     }
                   }}
+                  onContextMenu={(e) => handleProvinceContextMenu(e, prov)}
                   style={{ cursor: 'pointer' }}
                   role="button"
                   tabIndex={0}
@@ -870,7 +1402,7 @@ export function WorldWarMap({
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
                       e.stopPropagation();
-                      if (isMine) onSelectArmy(isSelected ? null : army.id);
+                      if (isMine) onSelectArmies(isSelected ? [] : [army.id]);
                       else onSelectNation(army.ownerSlug);
                     }
                   }}
@@ -1028,111 +1560,317 @@ export function WorldWarMap({
         </div>
       )}
 
-      {/* Hover Province & Nation Tactical Tooltip (top-left) */}
-      {hoveredProv && hoveredOwner && (
-        <div
-          className={`pointer-events-none absolute left-3 z-10 max-w-[320px] border border-[#304358] bg-[#0D1621]/95 px-3 py-2 text-xs text-[#E8EEF5] shadow-lg ${
-            highlightedEmpireName ? 'top-14' : 'top-3'
-          }`}
-        >
-          <div className="flex items-center gap-2">
-            <NationFlag
-              flag={hoveredOwner.customFlag}
-              slug={hoveredOwner.slug}
-              isoCode={hoveredOwner.isoCode}
-              era={campaign.era}
-              size="xs"
-              title={hoveredOwner.name}
-            />
-            <span className="truncate font-semibold">
-              {hoveredProv.name}
-              {hoveredProv.isCapital ? ' ★' : ''}
-            </span>
-            <span className="shrink-0 font-mono text-[11px] text-[#E5C068] tabular-nums">
-              {hoveredProv.territoryValuePct}% · {hoveredProv.victoryPoints} PV
-            </span>
-          </div>
-          <div className="mt-0.5 text-[11px] text-[#B6C4D4]">
-            {hoveredOwner.name} · {TERRAIN_LABELS[hoveredProv.terrain]} · Pot.{' '}
-            {hoveredOwner.powerScore}
-          </div>
-          {(hoveredOwner.puppetOf || hoveredOwner.puppetOverlordName) && (
-            <div className="mt-0.5 text-[11px] font-medium text-[#7DD3FC]">
-              Stato Fantoccio di:{' '}
-              {(hoveredOwner.puppetOf && campaign.nations[hoveredOwner.puppetOf]?.name) ||
-                hoveredOwner.puppetOverlordName ||
-                hoveredOwner.puppetOf}
+      {/* Hover Province & Nation Tactical Tooltip (with Live Terrain Modifiers!) */}
+      {hoveredProv && hoveredOwner && (() => {
+        const tSpec = TERRAIN_MODIFIERS[hoveredProv.terrain];
+        const previewHit = hoverPathPreviews[0];
+        return (
+          <div
+            data-testid="province-hover-tooltip"
+            className={`pointer-events-none absolute z-10 w-[320px] max-w-[calc(100vw-24px)] border border-[#304358] bg-[#0D1621]/96 px-3 py-2 text-xs text-[#E8EEF5] shadow-xl ${
+              hasTutorialBanner ? 'top-14 right-3' : highlightedEmpireName ? 'top-14 left-3' : 'top-3 left-3'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <NationFlag
+                  flag={hoveredOwner.customFlag}
+                  slug={hoveredOwner.slug}
+                  isoCode={hoveredOwner.isoCode}
+                  era={campaign.era}
+                  size="xs"
+                  title={hoveredOwner.name}
+                />
+                <span className="truncate font-semibold">
+                  {hoveredProv.name}
+                  {hoveredProv.isCapital ? ' ★' : ''}
+                </span>
+              </div>
+              <span className="shrink-0 font-mono text-[11px] font-bold text-[#F5D57A] tabular-nums">
+                {hoveredProv.victoryPoints} PV · {hoveredProv.territoryValuePct}%
+              </span>
             </div>
-          )}
-          {hoveredController && hoveredProv.controllerSlug !== hoveredProv.ownerSlug && (
-            <div className="mt-0.5 text-[11px] font-semibold text-[#F5D57A]">
-              Occupato da: {hoveredController.name}
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11px] text-[#B6C4D4]">
+              <span className="font-medium text-[#DCE4EE]">{hoveredOwner.name}</span>
+              <span>· Regione:</span>
+              <span className="font-semibold text-[#93C5FD]">
+                {hoveredProv.regionName || hoveredProv.name}
+              </span>
+              {(() => {
+                const regStat = regionStatsById[hoveredProv.regionId || hoveredProv.id];
+                if (!regStat || regStat.tileCount <= 1) return null;
+                return (
+                  <span className="font-mono text-[10px] text-[#8AA0B8] tabular-nums">
+                    ({regStat.tileCount} tile · {regStat.totalVp} PV reg.)
+                  </span>
+                );
+              })()}
             </div>
-          )}
-          <div className="mt-0.5 text-[10px] text-[#8E9FAD]">
-            {getSubIdeologySpec(hoveredOwner.subIdeology).name}
-            {hoveredOwner.slug !== player.slug && (
-              <> · {POSITIONING_LABELS[getTerritorialPositioning(player, hoveredOwner)]}</>
+            <div className="mt-0.5 text-[11px] text-[#A8B7C8]">
+              <span className="inline-flex items-center gap-1 font-semibold text-[#F6F3EC]">
+                <span
+                  className="inline-block h-2 w-2"
+                  style={{ backgroundColor: tSpec.mapColor }}
+                />
+                {TERRAIN_LABELS[hoveredProv.terrain]}
+              </span>
+              {hoveredProv.isCoastal ? ' · Porto' : ''} · Pot. {hoveredOwner.powerScore}
+            </div>
+
+            {/* Cities & Victory Points inside this Sub-Tile */}
+            {hoveredProv.cities && hoveredProv.cities.length > 0 && (
+              <div className="mt-1.5 border-t border-[#1E2E40] pt-1 text-[10.5px]">
+                <span className="block text-[9.5px] font-semibold tracking-wider text-[#7F93A8] uppercase">
+                  Città nella tile &amp; Punti Vittoria
+                </span>
+                <div className="mt-0.5 flex flex-wrap gap-x-2.5 gap-y-0.5 font-mono tabular-nums">
+                  {hoveredProv.cities.map((c) => (
+                    <span
+                      key={c.name}
+                      className={c.isCapital ? 'font-bold text-[#FDE68A]' : 'text-[#DCE5F0]'}
+                    >
+                      {c.isCapital ? '★ ' : '▪ '}
+                      {c.name} ({c.vp} PV)
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Live Terrain Combat & Movement Bonus / Malus Strip */}
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 border-t border-[#1E2E40] pt-1 font-mono text-[10.5px] tabular-nums">
+              <span className={tSpec.attackMod >= 0 ? 'text-[#6EE7B7]' : 'text-[#FCA5A5]'}>
+                Att {formatSignedPct(tSpec.attackMod)}
+              </span>
+              <span className={tSpec.defenseMod > 0 ? 'text-[#7DD3FC]' : 'text-[#94A3B8]'}>
+                Dif {formatSignedPct(tSpec.defenseMod)}
+              </span>
+              <span className={tSpec.speedPctDelta >= 0 ? 'text-[#6EE7B7]' : 'text-[#FCD34D]'}>
+                Vel {tSpec.speedPctDelta >= 0 ? `+${tSpec.speedPctDelta}%` : `${tSpec.speedPctDelta}%`}
+              </span>
+              {tSpec.attritionPerDay > 0 && (
+                <span className="text-[#FB923C]">Logoramento</span>
+              )}
+            </div>
+            <p className="mt-0.5 text-[10px] leading-snug text-[#8FA2B6]">{tSpec.summary}</p>
+
+            {(hoveredOwner.puppetOf || hoveredOwner.puppetOverlordName) && (
+              <div className="mt-0.5 text-[11px] font-medium text-[#7DD3FC]">
+                Stato Fantoccio di:{' '}
+                {(hoveredOwner.puppetOf && campaign.nations[hoveredOwner.puppetOf]?.name) ||
+                  hoveredOwner.puppetOverlordName ||
+                  hoveredOwner.puppetOf}
+              </div>
+            )}
+            {hoveredController && hoveredProv.controllerSlug !== hoveredProv.ownerSlug && (
+              <div className="mt-0.5 text-[11px] font-semibold text-[#F5D57A]">
+                Occupato da: {hoveredController.name}
+              </div>
+            )}
+            <div className="mt-0.5 text-[10px] text-[#8E9FAD]">
+              {getSubIdeologySpec(hoveredOwner.subIdeology).name}
+              {hoveredOwner.slug !== player.slug && (
+                <> · {POSITIONING_LABELS[getTerritorialPositioning(player, hoveredOwner)]}</>
+              )}
+            </div>
+            {selectedArmies.length > 0 && (
+              <div className="mt-1 border-t border-[#223244] pt-1 text-[10.5px] text-[#7DD3FC]">
+                {previewHit
+                  ? `Marcia stimata: ~${previewHit.days}g (${hoverPathPreviews.length} arm.) · Clic o Tasto Destro per muovere`
+                  : reachablePreviewSet.has(hoveredProv.id)
+                    ? 'Clic o Tasto Destro per ordinare la marcia qui'
+                    : 'Territorio neutrale: dichiara guerra prima di invadere'}
+              </div>
             )}
           </div>
-          {selectedArmy && (
-            <div className="mt-1 border-t border-[#223244] pt-1 text-[10px] text-[#7DD3FC]">
-              {reachablePreviewSet.has(hoveredProv.id) ||
-              findProvincePath(campaign, selectedArmy.ownerSlug, selectedArmy.provinceId, hoveredProv.id)
-                .length > 0
-                ? 'Clicca per ordinare la marcia della tua armata qui'
-                : 'Territorio neutrale: dichiara guerra prima di invadere'}
-            </div>
-          )}
+        );
+      })()}
+
+      {/* Terrain Lens Cartographic Legend (visible when Terreno lens is active) */}
+      {lensMode === 'terrain' && (
+        <div
+          data-testid="terrain-lens-legend"
+          className="absolute right-3 bottom-14 z-10 w-[268px] border border-[#31455C] bg-[#0D1621]/96 px-3 py-2 text-[11px] text-[#DCE4EE] shadow-xl"
+        >
+          <div className="flex items-center gap-1.5 border-b border-[#223244] pb-1 font-semibold text-[#F5D57A]">
+            <Mountain className="h-3.5 w-3.5" />
+            <span>Legenda Terreni (Att / Dif / Vel)</span>
+          </div>
+          <div className="mt-1.5 space-y-1">
+            {(Object.keys(TERRAIN_MODIFIERS) as TerrainType[]).map((tid) => {
+              const t = TERRAIN_MODIFIERS[tid];
+              return (
+                <div key={tid} className="flex items-center justify-between gap-2 text-[10.5px]">
+                  <span className="flex items-center gap-1.5 text-[#E2E8F0]">
+                    <span className="inline-block h-2.5 w-2.5 shrink-0" style={{ backgroundColor: t.mapColor }} />
+                    {t.label}
+                  </span>
+                  <span className="font-mono tabular-nums text-[10px]">
+                    <span className={t.attackMod >= 0 ? 'text-[#6EE7B7]' : 'text-[#FCA5A5]'}>
+                      {formatSignedPct(t.attackMod)}
+                    </span>
+                    {' / '}
+                    <span className={t.defenseMod > 0 ? 'text-[#7DD3FC]' : 'text-[#94A3B8]'}>
+                      {formatSignedPct(t.defenseMod)}
+                    </span>
+                    {' / '}
+                    <span className={t.speedPctDelta >= 0 ? 'text-[#6EE7B7]' : 'text-[#FCD34D]'}>
+                      {t.speedPctDelta >= 0 ? `+${t.speedPctDelta}%` : `${t.speedPctDelta}%`}
+                    </span>
+                  </span>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 
-      {/* Selected Army Tactical Command Bar (floating cleanly above bottom dock) */}
-      {(selectedArmy || playerAtWar) && (
-        <div className="absolute bottom-14 left-3 z-10 flex flex-wrap items-center gap-2 border border-[#C89B3C] bg-[#0F1824]/95 px-3 py-2 text-xs shadow-xl">
-          {selectedArmy ? (
-            <>
-              <Crosshair className="h-4 w-4 text-[#E5C068]" />
-              <div>
-                <span className="font-semibold text-[#F6F3EC]">
-                  {selectedArmy.name} · {selectedArmy.divisions} div. (Org.{' '}
-                  {selectedArmy.organization}%)
-                </span>
-                <span className="block text-[11px] text-[#9EB0C3]">
-                  Posizione: {campaign.provinces[selectedArmy.provinceId]?.name}
-                  {selectedArmy.path.length > 0
-                    ? ` → Marcia verso ${campaign.provinces[selectedArmy.path[selectedArmy.path.length - 1]]?.name} (${selectedArmy.moveProgress}%)`
-                    : ' · Clicca un appezzamento amico o nemico per muovere'}
-                </span>
-              </div>
+      {/* Simplified Quick Army Roster & Tactical Movement Command Bar (always accessible above bottom-left dock!) */}
+      {playerArmies.length > 0 && (() => {
+        const primaryProv = selectedArmy ? campaign.provinces[selectedArmy.provinceId] : null;
+        const primaryTerrain = primaryProv ? TERRAIN_MODIFIERS[primaryProv.terrain] : null;
+        const anyMoving = selectedArmies.some((a) => a.path.length > 0);
+        const allSelected = selectedArmies.length === playerArmies.length;
+        const totalSelectedDivs = selectedArmies.reduce((s, a) => s + a.divisions, 0);
+
+        return (
+          <div
+            data-testid="army-command-bar"
+            className="absolute bottom-14 left-3 z-10 flex max-w-[min(740px,calc(100vw-24px))] flex-col gap-1.5 border border-[#34485E] bg-[#0D1622]/96 px-3 py-2 text-xs shadow-xl"
+          >
+            {/* Row 1: Effortless 1-Click Army Switcher + "Seleziona Tutte" + War Advance */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold uppercase tracking-wider text-[#9FB0C3]">
+                <Users className="h-3.5 w-3.5 text-[#E5C068]" />
+                Armate:
+              </span>
+
               <button
                 type="button"
-                onClick={() => onSelectArmy(null)}
-                className="ml-1 cursor-pointer border border-[#34485E] bg-[#162231] px-2 py-1 text-[11px] text-[#CBD5E1] hover:text-white"
+                data-testid="select-all-armies-btn"
+                onClick={() =>
+                  onSelectArmies(allSelected ? [] : playerArmies.map((a) => a.id))
+                }
+                className={`min-h-[26px] cursor-pointer border px-2 text-[11px] font-semibold transition-colors ${
+                  allSelected
+                    ? 'border-[#DFB963] bg-[#C89B3C] text-[#0C1219]'
+                    : 'border-[#2D4055] bg-[#142130] text-[#DCE4EE] hover:border-[#C89B3C]'
+                }`}
               >
-                Deseleziona
+                Tutte ({playerArmies.length})
               </button>
-            </>
-          ) : (
-            <>
-              <Shield className="h-4 w-4 text-[#F87171]" />
-              <span className="text-[#E8EEF5]">
-                Guerra attiva: clicca una tua armata sulla mappa per muoverla sugli appezzamenti
-              </span>
-            </>
-          )}
-          {playerAtWar && (
-            <button
-              type="button"
-              onClick={onAutoAdvanceArmies}
-              className="inline-flex min-h-[30px] cursor-pointer items-center gap-1.5 border border-[#DFB963] bg-[#C89B3C] px-2.5 py-1 text-[11px] font-semibold text-[#0C1219] hover:bg-[#D9AE52]"
-            >
-              <Swords className="h-3.5 w-3.5" />
-              Avanza Tutto sul Fronte
-            </button>
-          )}
-        </div>
-      )}
+
+              {playerArmies.slice(0, 6).map((army, idx) => {
+                const active = selectedArmyIdSet.has(army.id);
+                const prov = campaign.provinces[army.provinceId];
+                return (
+                  <button
+                    key={army.id}
+                    type="button"
+                    data-testid={`roster-army-${idx}`}
+                    onClick={(e) => {
+                      if (e.shiftKey) {
+                        const next = active
+                          ? selectedArmyIds.filter((id) => id !== army.id)
+                          : [...selectedArmyIds, army.id];
+                        onSelectArmies(next);
+                      } else {
+                        onSelectArmies([army.id]);
+                        centerOnProvince(army.provinceId);
+                      }
+                    }}
+                    title={`${army.name} a ${prov?.name ?? ''} (${army.divisions} div., Org ${army.organization}%)`}
+                    className={`min-h-[26px] cursor-pointer border px-2 font-mono text-[11px] tabular-nums transition-colors ${
+                      active
+                        ? 'border-[#F5D57A] bg-[#24364B] text-[#FDE68A]'
+                        : 'border-[#243447] bg-[#111B27] text-[#B8C6D6] hover:border-[#4F6987] hover:text-white'
+                    }`}
+                  >
+                    {idx + 1}ª ({army.divisions})
+                    {army.path.length > 0 ? ' →' : ''}
+                  </button>
+                );
+              })}
+
+              {selectedArmies.length > 0 && anyMoving && (
+                <button
+                  type="button"
+                  onClick={() => onStopArmies(selectedArmyIds)}
+                  className="inline-flex min-h-[26px] cursor-pointer items-center gap-1 border border-[#5C3A3A] bg-[#29171A] px-2 text-[11px] font-medium text-[#FCA5A5] hover:border-[#EF4444]"
+                >
+                  <Square className="h-2.5 w-2.5 fill-current" />
+                  Ferma
+                </button>
+              )}
+
+              {selectedArmies.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onSelectArmies([])}
+                  className="min-h-[26px] cursor-pointer border border-[#2D3E52] bg-[#131E2B] px-2 text-[11px] text-[#9EB0C3] hover:text-white"
+                >
+                  Esci
+                </button>
+              )}
+
+              {playerAtWar && (
+                <button
+                  type="button"
+                  data-testid="auto-advance-armies-btn"
+                  onClick={onAutoAdvanceArmies}
+                  className="ml-auto inline-flex min-h-[28px] cursor-pointer items-center gap-1.5 border border-[#DFB963] bg-[#C89B3C] px-2.5 text-[11px] font-semibold text-[#0C1219] hover:bg-[#D9AE52]"
+                >
+                  <Swords className="h-3.5 w-3.5" />
+                  Avanza Fronte
+                </button>
+              )}
+            </div>
+
+            {/* Row 2: Selected Army Status + Live Current Terrain Bonus/Malus Readout */}
+            {selectedArmies.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[#1F2E40] pt-1.5 text-[11px]">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-[#F6F3EC]">
+                  <Crosshair className="h-3.5 w-3.5 text-[#E5C068]" />
+                  {selectedArmies.length === 1 && selectedArmy
+                    ? `${selectedArmy.name} · ${selectedArmy.divisions} div. (Org. ${selectedArmy.organization}%)`
+                    : `${selectedArmies.length} armate selezionate · ${totalSelectedDivs} div. totali`}
+                </span>
+
+                {primaryProv && primaryTerrain && (
+                  <span
+                    data-testid="selected-army-terrain-badge"
+                    className="inline-flex items-center gap-1.5 font-mono text-[10.5px] tabular-nums"
+                  >
+                    <span
+                      className="inline-block h-2 w-2"
+                      style={{ backgroundColor: primaryTerrain.mapColor }}
+                    />
+                    <span className="text-[#DCE4EE]">{primaryTerrain.label}:</span>
+                    <span className={primaryTerrain.attackMod >= 0 ? 'text-[#6EE7B7]' : 'text-[#FCA5A5]'}>
+                      Att {formatSignedPct(primaryTerrain.attackMod)}
+                    </span>
+                    <span className="text-[#7DD3FC]">
+                      Dif {formatSignedPct(primaryTerrain.defenseMod)}
+                    </span>
+                    <span className={primaryTerrain.speedPctDelta >= 0 ? 'text-[#6EE7B7]' : 'text-[#FCD34D]'}>
+                      Vel {primaryTerrain.speedPctDelta >= 0 ? `+${primaryTerrain.speedPctDelta}%` : `${primaryTerrain.speedPctDelta}%`}
+                    </span>
+                  </span>
+                )}
+
+                <span className="text-[#8FA2B6]">
+                  · Clic o Tasto Destro su una provincia per muovere
+                </span>
+              </div>
+            ) : (
+              <div className="text-[11px] text-[#8FA2B6]">
+                <Shield className="mr-1 inline h-3 w-3 text-[#7DD3FC]" />
+                Scegli un’armata sopra (o <strong className="text-[#DCE4EE]">Tasto Destro</strong> su una provincia) per muovere subito le truppe.
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Bottom Perimeter Map Dock: Region Focus + Map Lens + Zoom */}
       <div className="pointer-events-none absolute right-3 bottom-3 left-3 z-10 flex flex-wrap items-center justify-between gap-2">
@@ -1141,7 +1879,7 @@ export function WorldWarMap({
           {campaign.theater && campaign.theater !== 'world' ? (
             <button
               type="button"
-              onClick={() => setViewBox(THEATER_VIEWBOXES[campaign.theater])}
+              onClick={handleResetTheaterView}
               className="min-h-[32px] shrink-0 cursor-pointer bg-[#C89B3C] px-3 text-xs font-semibold text-[#0C1219] whitespace-nowrap"
             >
               {campaign.theater === 'custom' && campaign.customContinents
@@ -1179,6 +1917,7 @@ export function WorldWarMap({
             {(
               [
                 ['political', 'Politica'],
+                ['terrain', 'Terreno'],
                 ['ideology', 'Ideologia'],
                 ['strength', 'Potenza'],
               ] as const
@@ -1186,6 +1925,7 @@ export function WorldWarMap({
               <button
                 key={mode}
                 type="button"
+                data-testid={`lens-btn-${mode}`}
                 onClick={() => onChangeLensMode(mode)}
                 aria-pressed={lensMode === mode}
                 className={`min-h-[32px] shrink-0 cursor-pointer px-2.5 text-xs font-medium whitespace-nowrap transition-colors ${
@@ -1218,13 +1958,7 @@ export function WorldWarMap({
             </button>
             <button
               type="button"
-              onClick={() => {
-                if (campaign.theater && campaign.theater !== 'world') {
-                  setViewBox(THEATER_VIEWBOXES[campaign.theater]);
-                } else {
-                  handlePreset(REGION_PRESETS[0]);
-                }
-              }}
+              onClick={handleResetTheaterView}
               aria-label="Ripristina vista teatro"
               className="flex h-[38px] w-[36px] cursor-pointer items-center justify-center border-l border-[#243447] text-[#CBD5E1] hover:bg-[#192636] hover:text-white"
             >

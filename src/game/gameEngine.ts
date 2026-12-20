@@ -14,14 +14,19 @@ import {
   ConscriptionLawId,
   ContinentKey,
   CustomScenarioConfig,
+  DIFFICULTY_CONFIGS,
   FocusNode,
   GAME_ERA_START_YEAR,
+  GameDifficulty,
   IDEOLOGY_SHORT_LABELS,
   JustificationBreakdownItem,
   NationRuntimeState,
+  NavalInvasionOrder,
   PoliticalActionType,
   POSITIONING_LABELS,
+  PP_COSTS,
   ProvinceTile,
+  StoryLogEntry,
   TechNode,
   TerritorialPositioning,
   THEATER_LABELS,
@@ -43,6 +48,10 @@ import {
   inferInitialSubIdeology,
   type SubIdeologyId,
 } from './ideologySystem';
+import {
+  checkNextIdeologyStoryEvent,
+  findStoryChoice,
+} from './ideologyStory';
 import {
   buildEraMemberToSovereignMap,
   buildPlayableStatesForContinents,
@@ -69,19 +78,29 @@ import {
   claimAllAffordableProvinces,
   computeNationCapitulationStatus,
   deployRecruitedDivisionToMap,
+  estimatePathMarchDays,
   finalizePeaceConference as finalizePeaceConferenceCore,
+  findNearestPlayerArmyForProvince,
   findProvincePath,
+  getNationCoastalProvinces,
   getProvinceTokenCostForClaimant,
   getWarParticipants,
   orderAllPlayerArmiesAdvance,
   orderArmyMove,
+  orderMultipleArmiesMove,
   runCpuPeaceConferenceTurn,
   simulateDailyWarfareAndTroops,
   spawnInitialArmies,
+  stopArmiesMovement,
   togglePeaceProvinceDemand,
   togglePeacePuppetDemand,
   togglePeaceReparationsDemand,
 } from './warAndPeaceEngine';
+import {
+  configureTutorialCampaign,
+  evaluateTutorialProgress,
+  findTutorialTargetSlug,
+} from './tutorialEngine';
 
 import {
   evaluateFormableEmpiresForPlayer,
@@ -89,17 +108,27 @@ import {
   HISTORICAL_EMPIRES,
 } from './historicalEmpires';
 
+import { getIdeologyStoryOverview } from './ideologyStory';
+
 export {
   claimAllAffordableProvinces,
   computeNationCapitulationStatus,
+  estimatePathMarchDays,
   evaluateFormableEmpiresForPlayer,
+  evaluateTutorialProgress,
+  findNearestPlayerArmyForProvince,
   findProvincePath,
+  findTutorialTargetSlug,
   getHistoricalEmpireById,
+  getIdeologyStoryOverview,
+  getNationCoastalProvinces,
   getProvinceTokenCostForClaimant,
   HISTORICAL_EMPIRES,
   orderAllPlayerArmiesAdvance,
   orderArmyMove,
+  orderMultipleArmiesMove,
   runCpuPeaceConferenceTurn,
+  stopArmiesMovement,
   togglePeaceProvinceDemand,
   togglePeacePuppetDemand,
   togglePeaceReparationsDemand,
@@ -278,6 +307,31 @@ function buildInitialNation(
 
   const subIdeology = inferInitialSubIdeology(state, era, rulingIdeology);
 
+  const HISTORIC_NAVAL_BONUS: Record<string, number> = {
+    'regno-unito': 14,
+    'stati-uniti': 12,
+    giappone: 11,
+    italia: 8,
+    francia: 9,
+    germania: 7,
+    russia: 6,
+    spagna: 5,
+    turchia: 4,
+    'paesi-bassi': 5,
+    cina: 5,
+    brasile: 5,
+    argentina: 4,
+    grecia: 4,
+    portogallo: 4,
+    australia: 4,
+    canada: 4,
+  };
+  const baseNavalShips = Math.max(
+    2,
+    Math.round((powerScore / 100) * 14) + (HISTORIC_NAVAL_BONUS[state.slug] ?? 0)
+  );
+  const baseDockyards = Math.max(1, Math.min(8, Math.round(baseNavalShips / 4)));
+
   return {
     slug: state.slug,
     name: state.name,
@@ -302,7 +356,7 @@ function buildInitialNation(
     warSupport: Math.round(
       Math.max(20, Math.min(80, (era === 'modern' ? 28 : 44) + (isAuth ? 18 : 0)))
     ),
-    politicalPower: isPlayer ? 150 : 100,
+    politicalPower: isPlayer ? 100 : 80,
     conscriptionLaw: initialLaw,
     mobilizedRate: lawObj.rate,
     manpowerRateBonus: 0,
@@ -311,6 +365,9 @@ function buildInitialNation(
     militaryAttackBonus: 0,
     militaryDefenseBonus: 0,
     casualtyReductionBonus: 0,
+    navalPower: baseNavalShips,
+    navalDockyards: baseDockyards,
+    navalAttackBonus: 0,
     civilianFactories: civFactories,
     militaryFactories: milFactories,
     infrastructure,
@@ -376,11 +433,17 @@ export function computeRecruitableManpower(nation: NationRuntimeState): {
   };
 }
 
+export function createTutorialCampaign(allStates: StateRecord[]): CampaignState {
+  const base = createNewCampaign(allStates, 'ww2', 'italia', 'europa_eurasia', 'recluta');
+  return configureTutorialCampaign(base, allStates);
+}
+
 export function createNewCampaign(
   allStates: StateRecord[],
   era: EraId,
   playerSlug: string,
-  theater: TheaterId = 'world'
+  theater: TheaterId = 'world',
+  difficulty: GameDifficulty = 'normale'
 ): CampaignState {
   const eraMergedSlugs = buildEraMemberToSovereignMap(era);
   const playableStates = buildPlayableStatesForEraAndTheater(allStates, era, theater);
@@ -402,12 +465,18 @@ export function createNewCampaign(
 
   const nations: Record<string, NationRuntimeState> = {};
   for (const state of playableStates) {
-    nations[state.slug] = buildInitialNation(
+    const nation = buildInitialNation(
       state,
       era,
       state.slug === playerRecord.slug,
       mapData.nationCenters[state.slug]
     );
+    const coastalCount = getNationCoastalProvinces(provinces, state.slug).length;
+    if (coastalCount === 0) {
+      nation.navalPower = 0;
+      nation.navalDockyards = 0;
+    }
+    nations[state.slug] = nation;
   }
 
   // Initialize ideological relations with player
@@ -458,6 +527,7 @@ export function createNewCampaign(
     phase: 'playing',
     era,
     theater,
+    difficulty,
     playerSlug: playerRecord.slug,
     dayIndex: 0,
     startYear,
@@ -469,6 +539,7 @@ export function createNewCampaign(
     nations,
     provinces,
     armies,
+    navalInvasions: [],
     activeBattles: [],
     peaceConference: null,
     eraMergedSlugs,
@@ -477,14 +548,17 @@ export function createNewCampaign(
     wars: [],
     ultimatums: [],
     pendingIncomingUltimatum: null,
+    activeStoryEvent: null,
+    completedStoryIds: [],
+    storyChronicle: [],
     events: [
       {
         id: 'evt_start',
         day: 0,
         dateLabel,
         tone: 'info',
-        title: `Inizio Campagna (${startYear}${theater !== 'world' ? ` · ${THEATER_LABELS[theater]}` : ''}): ${playerNation.stateTitle}`,
-        detail: `Hai assunto il comando di ${playerNation.name} (${IDEOLOGY_FAMILY_LABELS[playerNation.rulingIdeology]}${playerNation.puppetOverlordName ? `, Stato Fantoccio di ${playerNation.puppetOverlordName}` : ''}). Scegli un Focus Nazionale, avvia le ricerche nei ${playerNation.researchSlots} slot e muovi le armate sugli appezzamenti della mappa.`,
+        title: `Inizio Campagna (${startYear}${theater !== 'world' ? ` · ${THEATER_LABELS[theater]}` : ''} · ${DIFFICULTY_CONFIGS[difficulty].label}): ${playerNation.stateTitle}`,
+        detail: `Hai assunto il comando di ${playerNation.name} (${IDEOLOGY_FAMILY_LABELS[playerNation.rulingIdeology]}${playerNation.puppetOverlordName ? `, Stato Fantoccio di ${playerNation.puppetOverlordName}` : ''}). Gestisci il Focus Unificato, la Flotta Navale (${playerNation.navalPower} navi) e la Storia Ideologica della tua nazione.`,
       },
     ],
     warsWon: 0,
@@ -674,6 +748,11 @@ export function createCustomCampaign(
       nation.divisions = Math.max(3, Math.round(nation.divisions * Math.sqrt(ratio)));
     }
 
+    if (!owned.some((p) => p.isCoastal)) {
+      nation.navalPower = 0;
+      nation.navalDockyards = 0;
+    }
+
     nations[rec.slug] = nation;
   }
 
@@ -705,12 +784,14 @@ export function createCustomCampaign(
   const techTree = getTechTreeForEra(era);
   const dateLabel = formatCampaignDate(startYear, startMonth, startDay, 0);
   const continentsLabel = formatContinentsSummary(continents);
+  const difficulty: GameDifficulty = config.difficulty ?? 'normale';
 
   return {
     id: `camp_custom_${era}_${playerRecord.slug}_${Date.now()}`,
     phase: 'playing',
     era,
     theater: 'custom',
+    difficulty,
     customContinents: continents,
     customGeoBounds,
     customConfig: config,
@@ -725,6 +806,7 @@ export function createCustomCampaign(
     nations,
     provinces,
     armies,
+    navalInvasions: [],
     activeBattles: [],
     peaceConference: null,
     eraMergedSlugs,
@@ -733,13 +815,16 @@ export function createCustomCampaign(
     wars: [],
     ultimatums: [],
     pendingIncomingUltimatum: null,
+    activeStoryEvent: null,
+    completedStoryIds: [],
+    storyChronicle: [],
     events: [
       {
         id: 'evt_start',
         day: 0,
         dateLabel,
         tone: 'info',
-        title: `Inizio Partita Custom (${startYear} · ${continentsLabel}): ${playerNation.name}`,
+        title: `Inizio Partita Custom (${startYear} · ${continentsLabel} · ${DIFFICULTY_CONFIGS[difficulty].label}): ${playerNation.name}`,
         detail: `Hai avviato uno scenario personalizzato con ${Object.keys(nations).length} nazioni in ${continentsLabel}, al comando di ${playerNation.name} (${getSubIdeologySpec(playerNation.subIdeology).name}).`,
       },
     ],
@@ -854,8 +939,8 @@ export function calculateWarJustification(
 
   const daysTotal = Math.max(20, Math.min(320, Math.round(rawSum)));
   const ppCost = Math.max(
-    25,
-    Math.min(120, Math.round(45 + (defender.powerScore - attacker.powerScore) * 0.25 + (isDemocraticIdeology(attacker.rulingIdeology) ? 18 : 0)))
+    45,
+    Math.min(150, Math.round(68 + (defender.powerScore - attacker.powerScore) * 0.35 + (isDemocraticIdeology(attacker.rulingIdeology) ? 24 : 0)))
   );
 
   return {
@@ -867,36 +952,39 @@ export function calculateWarJustification(
 }
 
 /**
- * Calculates CPU acceptance probability (0..95%) for an Ultimatum.
+ * Calculates CPU acceptance probability for an Ultimatum.
+ * Rebalanced to be strictly hard: sovereign nations strongly resist coercion unless
+ * facing overwhelming military/geopolitical superiority on a direct border.
  */
 export function calculateUltimatumAcceptance(
   sender: NationRuntimeState,
   target: NationRuntimeState,
-  demandType: UltimatumDemandType
+  demandType: UltimatumDemandType,
+  difficulty: GameDifficulty = 'normale'
 ): { chance: number; factors: { label: string; impact: number }[] } {
   const positioning = getTerritorialPositioning(sender, target);
   const factors: { label: string; impact: number }[] = [];
 
-  const powerRatio = sender.powerScore / Math.max(10, target.powerScore);
+  const powerRatio = sender.powerScore / Math.max(12, target.powerScore);
   const milRatio = sender.divisions / Math.max(1, target.divisions);
 
-  const powerImpact = Math.round((powerRatio - 1) * 32);
+  const powerImpact = Math.round(Math.max(-35, Math.min(34, (powerRatio - 1.15) * 18)));
   factors.push({
     label: `Rapporto di forza (${sender.powerScore} vs ${target.powerScore})`,
     impact: powerImpact,
   });
 
-  const armyImpact = Math.round(Math.max(-18, Math.min(24, (milRatio - 1) * 14)));
+  const armyImpact = Math.round(Math.max(-24, Math.min(18, (milRatio - 1.2) * 8)));
   factors.push({
     label: `Divisioni schierate (${sender.divisions} vs ${target.divisions})`,
     impact: armyImpact,
   });
 
   const posImpactMap: Record<TerritorialPositioning, number> = {
-    confine_diretto: 18,
-    stessa_subregione: 8,
-    stessa_regione: -6,
-    intercontinentale: -24,
+    confine_diretto: 10,
+    stessa_subregione: 2,
+    stessa_regione: -12,
+    intercontinentale: -30,
   };
   const posImpact = posImpactMap[positioning];
   factors.push({
@@ -905,7 +993,7 @@ export function calculateUltimatumAcceptance(
   });
 
   const demandPenalty =
-    demandType === 'territorio' ? -10 : demandType === 'cambio_regime' ? -20 : -36;
+    demandType === 'territorio' ? -22 : demandType === 'cambio_regime' ? -38 : -58;
   factors.push({
     label:
       demandType === 'territorio'
@@ -916,26 +1004,47 @@ export function calculateUltimatumAcceptance(
     impact: demandPenalty,
   });
 
+  // National sovereignty & pride resistance
+  const pridePenalty =
+    target.powerScore >= 60 ? -24 : target.powerScore >= 40 ? -15 : target.powerScore >= 24 ? -8 : 0;
+  if (pridePenalty !== 0) {
+    factors.push({ label: 'Sovranità e resistenza nazionale', impact: pridePenalty });
+  }
+
+  // Protected by overlord
+  if (target.puppetOf && target.puppetOf !== sender.slug) {
+    factors.push({ label: 'Protetto da potenza sovrana', impact: -26 });
+  }
+
   let ideologyImpact = 0;
-  if (sender.rulingIdeology === target.rulingIdeology) ideologyImpact = 10;
-  else if (
-    isAuthoritarianIdeology(target.rulingIdeology) &&
-    target.warSupport > 60
-  ) {
-    ideologyImpact = -12;
+  if (sender.rulingIdeology === target.rulingIdeology) ideologyImpact = 5;
+  else if (isAuthoritarianIdeology(target.rulingIdeology) && target.warSupport > 50) {
+    ideologyImpact = -14;
   }
   if (ideologyImpact !== 0) {
     factors.push({ label: 'Affinità / resistenza ideologica', impact: ideologyImpact });
   }
 
-  const stabilityImpact = target.stability < 45 ? 12 : target.stability > 75 ? -8 : 0;
-  if (stabilityImpact !== 0) {
-    factors.push({ label: `Stabilità bersaglio (${Math.round(target.stability)}%)`, impact: stabilityImpact });
+  const stabilityImpact = target.stability < 35 ? 8 : target.stability > 65 ? -10 : -4;
+  factors.push({ label: `Stabilità bersaglio (${Math.round(target.stability)}%)`, impact: stabilityImpact });
+
+  if (target.warSupport >= 50) {
+    const wsPenalty = -Math.round((target.warSupport - 40) * 0.25);
+    factors.push({ label: `Determinazione bellica (${Math.round(target.warSupport)}%)`, impact: wsPenalty });
   }
 
-  const base = 30;
+  const diffPenalty = DIFFICULTY_CONFIGS[difficulty]?.ultimatumResistancePenalty ?? 0;
+  if (diffPenalty !== 0) {
+    factors.push({
+      label: `Difficoltà (${DIFFICULTY_CONFIGS[difficulty].label})`,
+      impact: -diffPenalty,
+    });
+  }
+
+  const base = 6;
   const total = base + factors.reduce((acc, f) => acc + f.impact, 0);
-  const chance = Math.max(4, Math.min(94, Math.round(total)));
+  const maxCap = demandType === 'annessione' ? 35 : demandType === 'cambio_regime' ? 50 : 68;
+  const chance = Math.max(2, Math.min(maxCap, Math.round(total)));
   return { chance, factors };
 }
 
@@ -1343,6 +1452,19 @@ export function startResearch(state: CampaignState, techId: string): CampaignSta
   };
 }
 
+export function cancelResearch(state: CampaignState, techId: string): CampaignState {
+  const player = state.nations[state.playerSlug];
+  if (!player.activeResearch.some((r) => r.techId === techId)) return state;
+  const updatedPlayer: NationRuntimeState = {
+    ...player,
+    activeResearch: player.activeResearch.filter((r) => r.techId !== techId),
+  };
+  return {
+    ...state,
+    nations: { ...state.nations, [player.slug]: updatedPlayer },
+  };
+}
+
 function prependEvent(events: CampaignEvent[], ev: CampaignEvent): CampaignEvent[] {
   return [ev, ...events].slice(0, 40);
 }
@@ -1538,7 +1660,12 @@ export function sendPlayerUltimatum(
 ): CampaignState {
   const player = state.nations[state.playerSlug];
   const target = state.nations[targetSlug];
-  const ppCost = demandType === 'territorio' ? 40 : demandType === 'cambio_regime' ? 55 : 75;
+  const ppCost =
+    demandType === 'territorio'
+      ? PP_COSTS.ultimatumTerritorio
+      : demandType === 'cambio_regime'
+        ? PP_COSTS.ultimatumCambioRegime
+        : PP_COSTS.ultimatumAnnessione;
 
   if (!target || target.slug === player.slug || target.annexedBy) return state;
   if (isAtWarWith(state, player.slug, targetSlug)) return state;
@@ -1551,7 +1678,12 @@ export function sendPlayerUltimatum(
     return state;
   }
 
-  const { chance, factors } = calculateUltimatumAcceptance(player, target, demandType);
+  const { chance, factors } = calculateUltimatumAcceptance(
+    player,
+    target,
+    demandType,
+    state.difficulty ?? 'normale'
+  );
   const dateLabel = formatCampaignDate(state.startYear, state.startMonth, state.startDay, state.dayIndex);
 
   const ultimatum: Ultimatum = {
@@ -1815,14 +1947,14 @@ export function changeConscriptionLaw(
 export function recruitDivision(state: CampaignState): CampaignState {
   const player = state.nations[state.playerSlug];
   const mp = computeRecruitableManpower(player);
-  if (mp.availableManpower < DIVISION_MANPOWER_COST || player.politicalPower < 15) {
+  if (mp.availableManpower < DIVISION_MANPOWER_COST || player.politicalPower < PP_COSTS.recruitDivision) {
     return state;
   }
 
   const updatedPlayer = recalcNationPower({
     ...player,
     divisions: player.divisions + 1,
-    politicalPower: Math.max(0, player.politicalPower - 15),
+    politicalPower: Math.max(0, player.politicalPower - PP_COSTS.recruitDivision),
   });
 
   return {
@@ -1843,12 +1975,12 @@ export function performPoliticalAction(
 
   if (actionType === 'improve_relations' && targetNationSlug) {
     const target = state.nations[targetNationSlug];
-    if (!target || player.politicalPower < 25) return state;
+    if (!target || player.politicalPower < PP_COSTS.improveRelations) return state;
     return {
       ...state,
       nations: {
         ...state.nations,
-        [player.slug]: { ...player, politicalPower: player.politicalPower - 25 },
+        [player.slug]: { ...player, politicalPower: player.politicalPower - PP_COSTS.improveRelations },
         [targetSlugOrFallback(target)]: {
           ...target,
           relationsWithPlayer: Math.min(100, target.relationsWithPlayer + 22),
@@ -1866,7 +1998,7 @@ export function performPoliticalAction(
   }
 
   if (actionType === 'propaganda_ruling') {
-    if (player.politicalPower < 40) return state;
+    if (player.politicalPower < PP_COSTS.propagandaRuling) return state;
     const nextSupport = shiftIdeologySupport(player.ideologySupport, player.rulingIdeology, 9);
     return {
       ...state,
@@ -1874,7 +2006,7 @@ export function performPoliticalAction(
         ...state.nations,
         [player.slug]: {
           ...player,
-          politicalPower: player.politicalPower - 40,
+          politicalPower: player.politicalPower - PP_COSTS.propagandaRuling,
           ideologySupport: nextSupport,
           stability: Math.min(100, player.stability + 3),
         },
@@ -1891,7 +2023,7 @@ export function performPoliticalAction(
   }
 
   if (actionType === 'boost_ideology' && targetIdeology) {
-    if (player.politicalPower < 45) return state;
+    if (player.politicalPower < PP_COSTS.boostIdeology) return state;
     const nextSupport = shiftIdeologySupport(player.ideologySupport, targetIdeology, 12);
     return {
       ...state,
@@ -1899,7 +2031,7 @@ export function performPoliticalAction(
         ...state.nations,
         [player.slug]: {
           ...player,
-          politicalPower: player.politicalPower - 45,
+          politicalPower: player.politicalPower - PP_COSTS.boostIdeology,
           ideologySupport: nextSupport,
         },
       },
@@ -1915,14 +2047,14 @@ export function performPoliticalAction(
   }
 
   if (actionType === 'stabilize_country') {
-    if (player.politicalPower < 50) return state;
+    if (player.politicalPower < PP_COSTS.stabilizeCountry) return state;
     return {
       ...state,
       nations: {
         ...state.nations,
         [player.slug]: {
           ...player,
-          politicalPower: player.politicalPower - 50,
+          politicalPower: player.politicalPower - PP_COSTS.stabilizeCountry,
           stability: Math.min(100, player.stability + 11),
         },
       },
@@ -1938,14 +2070,14 @@ export function performPoliticalAction(
   }
 
   if (actionType === 'war_propaganda') {
-    if (player.politicalPower < 50) return state;
+    if (player.politicalPower < PP_COSTS.warPropaganda) return state;
     return {
       ...state,
       nations: {
         ...state.nations,
         [player.slug]: {
           ...player,
-          politicalPower: player.politicalPower - 50,
+          politicalPower: player.politicalPower - PP_COSTS.warPropaganda,
           warSupport: Math.min(100, player.warSupport + 12),
         },
       },
@@ -1962,7 +2094,11 @@ export function performPoliticalAction(
 
   if (actionType === 'regime_transition' && targetIdeology) {
     const share = player.ideologySupport[targetIdeology] ?? 0;
-    if (targetIdeology === player.rulingIdeology || share < 50 || player.politicalPower < 75) {
+    if (
+      targetIdeology === player.rulingIdeology ||
+      share < 50 ||
+      player.politicalPower < PP_COSTS.regimeTransition
+    ) {
       return state;
     }
     const nextSub = defaultSubIdeologyForFamily(targetIdeology, state.era, player.slug);
@@ -1972,7 +2108,7 @@ export function performPoliticalAction(
         ...state.nations,
         [player.slug]: {
           ...player,
-          politicalPower: player.politicalPower - 75,
+          politicalPower: player.politicalPower - PP_COSTS.regimeTransition,
           rulingIdeology: targetIdeology,
           subIdeology: nextSub,
           stability: Math.max(25, player.stability - 8),
@@ -1992,7 +2128,7 @@ export function performPoliticalAction(
   return state;
 }
 
-export const ADOPT_SUB_IDEOLOGY_PP_COST = 65;
+export const ADOPT_SUB_IDEOLOGY_PP_COST = PP_COSTS.adoptSubIdeology;
 
 /**
  * Allows the player to proclaim/adopt ANY of the 42 specific political sub-ideologies
@@ -2141,9 +2277,368 @@ export function setWarStance(
   };
 }
 
+/**
+ * Computes the player's (or any nation's) live daily Political Power gain.
+ * Deliberately paced so PP is a genuine strategic resource scaled by Difficulty.
+ */
+export function computeDailyPoliticalPowerGain(
+  state: CampaignState,
+  nation: NationRuntimeState
+): number {
+  const subSpec = getSubIdeologySpec(nation.subIdeology);
+  const rulingShare = nation.ideologySupport[nation.rulingIdeology] ?? 50;
+  const raw =
+    0.55 +
+    (nation.stability / 100) * 0.42 +
+    (rulingShare / 100) * 0.24 +
+    subSpec.ppDailyBonus * 0.55 -
+    (nation.activeFocus ? 0.32 : 0);
+  const diffMult =
+    nation.slug === state.playerSlug
+      ? DIFFICULTY_CONFIGS[state.difficulty ?? 'normale'].playerPpMult
+      : 1.0;
+  return Number(Math.max(0.25, raw * diffMult).toFixed(2));
+}
+
+/**
+ * Constructs warships & amphibious vessels at the player's coastal dockyards.
+ */
+export function buildNavalShips(state: CampaignState): CampaignState {
+  const player = state.nations[state.playerSlug];
+  if (!player || player.politicalPower < PP_COSTS.buildNavalShips) return state;
+  const coastalProvs = getNationCoastalProvinces(state.provinces, player.slug);
+  if (coastalProvs.length === 0) return state;
+
+  const shipsBuilt = Math.max(2, Math.min(6, 2 + Math.floor((player.navalDockyards ?? 1) / 2)));
+  const dateLabel = formatCampaignDate(state.startYear, state.startMonth, state.startDay, state.dayIndex);
+  const updatedPlayer: NationRuntimeState = recalcNationPower({
+    ...player,
+    politicalPower: Math.max(0, player.politicalPower - PP_COSTS.buildNavalShips),
+    navalPower: (player.navalPower ?? 0) + shipsBuilt,
+    navalDockyards: Math.min(12, (player.navalDockyards ?? 0) + 1),
+  });
+
+  return {
+    ...state,
+    nations: { ...state.nations, [player.slug]: updatedPlayer },
+    events: prependEvent(state.events, {
+      id: `evt_ship_${state.dayIndex}`,
+      day: state.dayIndex,
+      dateLabel,
+      tone: 'info',
+      title: `Varo Navale: +${shipsBuilt} Navi da Guerra`,
+      detail: `I cantieri costieri di ${player.name} hanno varato ${shipsBuilt} nuove unità navali (Flotta totale: ${updatedPlayer.navalPower}).`,
+    }),
+  };
+}
+
+/**
+ * Checks whether the player can launch an amphibious naval invasion between two coastal provinces.
+ */
+export function canLaunchNavalInvasion(
+  state: CampaignState,
+  originProvinceId: string,
+  targetProvinceId: string,
+  divisions: number
+): { allowed: boolean; reason?: string; shipsNeeded: number; transitDays: number } {
+  const player = state.nations[state.playerSlug];
+  const origin = state.provinces[originProvinceId];
+  const target = state.provinces[targetProvinceId];
+  const shipsNeeded = Math.max(2, divisions * 2);
+
+  if (!player || !origin || !target) {
+    return { allowed: false, reason: 'Seleziona un porto di partenza e una costa bersaglio', shipsNeeded, transitDays: 5 };
+  }
+  if (origin.controllerSlug !== player.slug) {
+    return { allowed: false, reason: 'Il porto di partenza deve essere sotto il tuo controllo', shipsNeeded, transitDays: 5 };
+  }
+  if (!origin.isCoastal) {
+    return { allowed: false, reason: `${origin.name} non ha sbocco sul mare`, shipsNeeded, transitDays: 5 };
+  }
+  if (!target.isCoastal) {
+    return { allowed: false, reason: `${target.name} è una provincia interna senza costa`, shipsNeeded, transitDays: 5 };
+  }
+  if (!areNationsAtWar(state, player.slug, target.controllerSlug)) {
+    return { allowed: false, reason: 'Devi essere in guerra con il controllore della costa bersaglio', shipsNeeded, transitDays: 5 };
+  }
+  const dist = Math.hypot(target.center[0] - origin.center[0], target.center[1] - origin.center[1]);
+  const transitDays = Math.max(3, Math.min(11, Math.round(2.5 + dist / 45)));
+
+  if (divisions < 1) {
+    return { allowed: false, reason: 'Seleziona almeno 1 divisione da imbarcare', shipsNeeded, transitDays };
+  }
+  if ((player.navalPower ?? 0) < shipsNeeded) {
+    return {
+      allowed: false,
+      reason: `Servono almeno ${shipsNeeded} navi per ${divisions} divisioni (flotta attuale: ${player.navalPower ?? 0})`,
+      shipsNeeded,
+      transitDays,
+    };
+  }
+  if (player.politicalPower < PP_COSTS.navalInvasionLaunch) {
+    return {
+      allowed: false,
+      reason: `Servono ${PP_COSTS.navalInvasionLaunch} PP per pianificare lo sbarco`,
+      shipsNeeded,
+      transitDays,
+    };
+  }
+  const totalPlayerDivsOnMap = state.armies
+    .filter((a) => a.ownerSlug === player.slug)
+    .reduce((sum, a) => sum + a.divisions, 0);
+  if (totalPlayerDivsOnMap <= divisions) {
+    return {
+      allowed: false,
+      reason: 'Devi mantenere almeno 1 divisione a presidio del territorio nazionale',
+      shipsNeeded,
+      transitDays,
+    };
+  }
+  return { allowed: true, shipsNeeded, transitDays };
+}
+
+/**
+ * Launches a live Amphibious Naval Invasion order from a friendly coastal province to an enemy coastal province.
+ */
+export function launchNavalInvasion(
+  state: CampaignState,
+  originProvinceId: string,
+  targetProvinceId: string,
+  divisions: number
+): CampaignState {
+  const check = canLaunchNavalInvasion(state, originProvinceId, targetProvinceId, divisions);
+  if (!check.allowed) return state;
+
+  const player = state.nations[state.playerSlug];
+  const origin = state.provinces[originProvinceId];
+  const target = state.provinces[targetProvinceId];
+  const dateLabel = formatCampaignDate(state.startYear, state.startMonth, state.startDay, state.dayIndex);
+
+  // Pull embarked divisions from army at origin first, then closest player armies
+  let toEmbark = divisions;
+  const playerArmies = state.armies
+    .filter((a) => a.ownerSlug === player.slug)
+    .sort((a, b) => {
+      if (a.provinceId === originProvinceId && b.provinceId !== originProvinceId) return -1;
+      if (b.provinceId === originProvinceId && a.provinceId !== originProvinceId) return 1;
+      return b.divisions - a.divisions;
+    });
+
+  const deductedById = new Map<string, number>();
+  for (const u of playerArmies) {
+    if (toEmbark <= 0) break;
+    const take = Math.min(toEmbark, Math.max(0, u.divisions - (playerArmies.length === 1 ? 1 : 0)));
+    if (take > 0) {
+      deductedById.set(u.id, take);
+      toEmbark -= take;
+    }
+  }
+  if (toEmbark > 0) return state;
+
+  const nextArmies = state.armies
+    .map((u) => {
+      const taken = deductedById.get(u.id) ?? 0;
+      return taken > 0 ? { ...u, divisions: u.divisions - taken } : u;
+    })
+    .filter((u) => u.divisions > 0);
+
+  const newOrder: NavalInvasionOrder = {
+    id: `nav_pl_${state.dayIndex}_${originProvinceId}_${targetProvinceId}`,
+    ownerSlug: player.slug,
+    targetSlug: target.controllerSlug,
+    originProvinceId,
+    targetProvinceId,
+    divisions,
+    shipsAssigned: Math.min(player.navalPower ?? check.shipsNeeded, Math.max(check.shipsNeeded, Math.round((player.navalPower ?? 0) * 0.65))),
+    daysTotal: check.transitDays,
+    daysRemaining: check.transitDays,
+    status: 'preparing',
+  };
+
+  return {
+    ...state,
+    nations: {
+      ...state.nations,
+      [player.slug]: {
+        ...player,
+        politicalPower: Math.max(0, player.politicalPower - PP_COSTS.navalInvasionLaunch),
+      },
+    },
+    armies: nextArmies,
+    navalInvasions: [newOrder, ...(state.navalInvasions ?? [])],
+    events: prependEvent(state.events, {
+      id: `evt_nav_launch_${state.dayIndex}_${target.id}`,
+      day: state.dayIndex,
+      dateLabel,
+      tone: 'warning',
+      title: `Sbarco Navale avviato verso ${target.name}`,
+      detail: `${divisions} divisioni e ${newOrder.shipsAssigned} navi salpano da ${origin.name} verso ${target.name} (arrivo previsto in ${check.transitDays} giorni).`,
+    }),
+  };
+}
+
+/**
+ * Uses the player's fleet to bombard an enemy coastal province, weakening enemy garrisons before an assault.
+ */
+export function coastalNavalBombardment(
+  state: CampaignState,
+  targetProvinceId: string
+): CampaignState {
+  const player = state.nations[state.playerSlug];
+  const target = state.provinces[targetProvinceId];
+  if (!player || !target || !target.isCoastal) return state;
+  if (!areNationsAtWar(state, player.slug, target.controllerSlug)) return state;
+  if ((player.navalPower ?? 0) < 3 || player.politicalPower < PP_COSTS.coastalBombardment) {
+    return state;
+  }
+
+  const defNation = state.nations[target.controllerSlug];
+  const orgDmg = Math.min(
+    42,
+    Math.max(18, Math.round(20 + ((player.navalPower ?? 0) / Math.max(2, (defNation?.navalPower ?? 2) + 2)) * 12))
+  );
+  const dateLabel = formatCampaignDate(state.startYear, state.startMonth, state.startDay, state.dayIndex);
+
+  let hitCount = 0;
+  const nextArmies = state.armies.map((u) => {
+    if (u.provinceId === target.id && areNationsAtWar(state, player.slug, u.ownerSlug)) {
+      hitCount++;
+      return { ...u, organization: Math.max(10, u.organization - orgDmg) };
+    }
+    return u;
+  });
+
+  return {
+    ...state,
+    nations: {
+      ...state.nations,
+      [player.slug]: {
+        ...player,
+        politicalPower: Math.max(0, player.politicalPower - PP_COSTS.coastalBombardment),
+      },
+    },
+    armies: nextArmies,
+    events: prependEvent(state.events, {
+      id: `evt_bomb_${state.dayIndex}_${target.id}`,
+      day: state.dayIndex,
+      dateLabel,
+      tone: 'info',
+      title: `Bombardamento Navale su ${target.name}`,
+      detail:
+        hitCount > 0
+          ? `Le batterie della flotta colpiscono le guarnigioni nemiche a ${target.name} (-${orgDmg}% organizzazione).`
+          : `Le corazzate bombardano le fortificazioni costiere di ${target.name} preparando lo sbarco.`,
+    }),
+  };
+}
+
+/**
+ * Resolves the player's choice on an active Ideology Story Chapter modal.
+ */
+export function resolveIdeologyStoryChoice(
+  state: CampaignState,
+  choiceId: string
+): CampaignState {
+  const storyEvent = state.activeStoryEvent;
+  if (!storyEvent) return state;
+  const choice = findStoryChoice(storyEvent, choiceId);
+  if (!choice) return state;
+
+  const player = state.nations[state.playerSlug];
+  if (!player) return state;
+
+  const ef = choice.effects;
+  const dateLabel = formatCampaignDate(state.startYear, state.startMonth, state.startDay, state.dayIndex);
+  let nextPlayer: NationRuntimeState = { ...player };
+  const nextNations: Record<string, NationRuntimeState> = { ...state.nations };
+
+  if (ef.politicalPower) {
+    nextPlayer.politicalPower = Math.max(0, Math.min(2000, nextPlayer.politicalPower + ef.politicalPower));
+  }
+  if (ef.stability) {
+    nextPlayer.stability = Math.max(10, Math.min(100, nextPlayer.stability + ef.stability));
+  }
+  if (ef.warSupport) {
+    nextPlayer.warSupport = Math.max(5, Math.min(100, nextPlayer.warSupport + ef.warSupport));
+  }
+  if (ef.civilianFactories) nextPlayer.civilianFactories += ef.civilianFactories;
+  if (ef.militaryFactories) nextPlayer.militaryFactories += ef.militaryFactories;
+  if (ef.navalShips) {
+    const hasCoast = getNationCoastalProvinces(state.provinces, player.slug).length > 0;
+    if (hasCoast) {
+      nextPlayer.navalPower = (nextPlayer.navalPower ?? 0) + ef.navalShips;
+    } else {
+      nextPlayer.politicalPower = Math.min(2000, nextPlayer.politicalPower + 25);
+    }
+  }
+  if (ef.researchSpeedBonus) nextPlayer.researchSpeedBonus += ef.researchSpeedBonus;
+  if (ef.militaryAttackBonus) nextPlayer.militaryAttackBonus += ef.militaryAttackBonus;
+  if (ef.militaryDefenseBonus) nextPlayer.militaryDefenseBonus += ef.militaryDefenseBonus;
+  if (ef.manpowerRateBonus) nextPlayer.manpowerRateBonus += ef.manpowerRateBonus;
+  if (ef.ideologyShift) {
+    nextPlayer.ideologySupport = shiftIdeologySupport(
+      nextPlayer.ideologySupport,
+      ef.ideologyShift.family,
+      ef.ideologyShift.amount
+    );
+  }
+
+  let nextArmies = state.armies;
+  if (ef.freeDivisions && ef.freeDivisions > 0) {
+    nextPlayer.divisions += ef.freeDivisions;
+    let tempState = { ...state, armies: nextArmies };
+    for (let i = 0; i < ef.freeDivisions; i++) {
+      nextArmies = deployRecruitedDivisionToMap(tempState, player.slug);
+      tempState = { ...tempState, armies: nextArmies };
+    }
+  }
+
+  if (ef.relationsAllDelta) {
+    for (const [slug, n] of Object.entries(nextNations)) {
+      if (slug === player.slug || n.annexedBy) continue;
+      nextNations[slug] = {
+        ...n,
+        relationsWithPlayer: Math.max(-100, Math.min(100, n.relationsWithPlayer + ef.relationsAllDelta)),
+      };
+    }
+  }
+
+  nextNations[player.slug] = recalcNationPower(nextPlayer);
+
+  const logEntry: StoryLogEntry = {
+    id: `${storyEvent.id}_${state.dayIndex}`,
+    day: state.dayIndex,
+    dateLabel,
+    chapterRoman: storyEvent.chapterRoman,
+    ideologyGroup: storyEvent.ideologyGroup,
+    title: storyEvent.title,
+    choiceLabel: choice.label,
+    outcomeSummary: choice.outcomeSummary,
+  };
+
+  return {
+    ...state,
+    nations: nextNations,
+    armies: nextArmies,
+    activeStoryEvent: null,
+    isSimPaused: false,
+    completedStoryIds: Array.from(new Set([...(state.completedStoryIds ?? []), storyEvent.id])),
+    storyChronicle: [logEntry, ...(state.storyChronicle ?? [])],
+    events: prependEvent(state.events, {
+      id: `evt_story_${state.dayIndex}_${storyEvent.id}`,
+      day: state.dayIndex,
+      dateLabel,
+      tone: 'success',
+      title: `${storyEvent.chapterRoman}: ${storyEvent.title}`,
+      detail: `Scelta: "${choice.label}" (${choice.outcomeSummary}).`,
+    }),
+  };
+}
+
 function applyFocusEffects(
   nation: NationRuntimeState,
-  focus: FocusNode
+  focus: FocusNode,
+  hasCoast = true
 ): NationRuntimeState {
   let next = { ...nation };
   const ef = focus.effects;
@@ -2174,6 +2669,13 @@ function applyFocusEffects(
   if (ef.justificationSpeedBonus) next.justificationSpeedBonus += ef.justificationSpeedBonus;
   if (ef.militaryAttackBonus) next.militaryAttackBonus += ef.militaryAttackBonus;
   if (ef.freeDivisions) next.divisions += ef.freeDivisions;
+  if (ef.navalShips && hasCoast) next.navalPower = (next.navalPower ?? 0) + ef.navalShips;
+  if (ef.navalDockyards && hasCoast) {
+    next.navalDockyards = Math.min(12, (next.navalDockyards ?? 0) + ef.navalDockyards);
+  }
+  if (ef.navalAttackBonus) {
+    next.navalAttackBonus = Number(((next.navalAttackBonus ?? 0) + ef.navalAttackBonus).toFixed(3));
+  }
 
   return recalcNationPower(next);
 }
@@ -2200,13 +2702,14 @@ export function advanceCampaignDay(
   rng: () => number = Math.random
 ): CampaignState {
   if (prev.phase !== 'playing') return prev;
-  // Pause simulation while player must answer an urgent incoming CPU ultimatum
-  if (prev.pendingIncomingUltimatum) return prev;
+  // Pause simulation while player must answer an urgent incoming CPU ultimatum or Ideology Story chapter
+  if (prev.pendingIncomingUltimatum || prev.activeStoryEvent) return prev;
 
   const dayIndex = prev.dayIndex + 1;
   const dateLabel = formatCampaignDate(prev.startYear, prev.startMonth, prev.startDay, dayIndex);
   const nations: Record<string, NationRuntimeState> = { ...prev.nations };
   const events: CampaignEvent[] = [...prev.events];
+  let armies = prev.armies;
   let warsWon = prev.warsWon;
   let territoriesAnnexed = prev.territoriesAnnexed;
   let phase = prev.phase;
@@ -2216,17 +2719,8 @@ export function advanceCampaignDay(
   // 1. Player daily progression
   let player = { ...nations[prev.playerSlug] };
   const playerSubSpec = getSubIdeologySpec(player.subIdeology);
-  const rulingShare = player.ideologySupport[player.rulingIdeology] ?? 50;
-  const dailyPP = Number(
-    (
-      1.6 +
-      (player.stability / 100) * 1.1 +
-      (rulingShare / 100) * 0.7 +
-      playerSubSpec.ppDailyBonus -
-      (player.activeFocus ? 0.5 : 0)
-    ).toFixed(2)
-  );
-  player.politicalPower = Math.min(2000, Number((player.politicalPower + Math.max(0.4, dailyPP)).toFixed(2)));
+  const dailyPP = computeDailyPoliticalPowerGain(prev, player);
+  player.politicalPower = Math.min(2000, Number((player.politicalPower + dailyPP).toFixed(2)));
 
   // Gradual manpower mobilization toward target conscription law rate + sub-ideology doctrine bonus
   const law = CONSCRIPTION_LAW_BY_ID[player.conscriptionLaw];
@@ -2245,7 +2739,15 @@ export function advanceCampaignDay(
       if (focusNode) {
         player.completedFocusIds = [...player.completedFocusIds, focusNode.id];
         player.activeFocus = null;
-        player = applyFocusEffects(player, focusNode);
+        const playerHasCoast = getNationCoastalProvinces(prev.provinces, player.slug).length > 0;
+        player = applyFocusEffects(player, focusNode, playerHasCoast);
+        if (focusNode.effects.freeDivisions && focusNode.effects.freeDivisions > 0) {
+          let tmp = { ...prev, armies };
+          for (let k = 0; k < focusNode.effects.freeDivisions; k++) {
+            armies = deployRecruitedDivisionToMap(tmp, player.slug);
+            tmp = { ...tmp, armies };
+          }
+        }
         events.unshift({
           id: `evt_foc_${dayIndex}_${focusNode.id}`,
           day: dayIndex,
@@ -2331,6 +2833,7 @@ export function advanceCampaignDay(
     dayIndex,
     worldTension,
     nations,
+    armies,
     events: events.slice(0, 40),
     warsWon,
     territoriesAnnexed,
@@ -2389,7 +2892,65 @@ export function advanceCampaignDay(
   }
   nextState = { ...nextState, ultimatums: resolvedUltimatums };
 
-  // 3. Physical Province Troop Movement, Tactical Battles, Tile Conquest & Peace Conference!
+  // 2b. Strategic CPU AI Growth (Research, Division Recruitment, Naval Shipbuilding & War Mobilization)
+  const diffCfg = DIFFICULTY_CONFIGS[nextState.difficulty ?? 'normale'];
+  if (dayIndex > 0 && dayIndex % diffCfg.cpuGrowthIntervalDays === 0) {
+    const updatedNations = { ...nextState.nations };
+    let updatedArmies = nextState.armies;
+    for (const nation of Object.values(updatedNations)) {
+      if (nation.slug === nextState.playerSlug || nation.annexedBy) continue;
+      let cpu = { ...nation };
+      const cpuAtWar = isNationAtWar(nextState, cpu.slug);
+
+      // 1. CPU completes eligible technologies gradually
+      if (rng() < 0.32 * diffCfg.cpuAggressionMult) {
+        const availableTech = nextState.techTree.find(
+          (t) =>
+            !cpu.completedTechIds.includes(t.id) &&
+            cpu.powerScore >= t.minPowerRequired &&
+            t.prerequisites.every((p) => cpu.completedTechIds.includes(p))
+        );
+        if (availableTech) {
+          cpu.completedTechIds = [...cpu.completedTechIds, availableTech.id];
+          cpu = applyTechEffects(cpu, availableTech);
+        }
+      }
+
+      // 2. CPU recruits divisions when it has manpower & capacity (prioritized when at war!)
+      const maxCpuDivs = Math.min(72, Math.max(6, Math.round(cpu.powerScore * 0.68) + (cpuAtWar ? 8 : 0)));
+      const mp = computeRecruitableManpower(cpu);
+      if (
+        cpu.divisions < maxCpuDivs &&
+        mp.availableManpower >= DIVISION_MANPOWER_COST &&
+        rng() < (cpuAtWar ? 0.55 : 0.22) * diffCfg.cpuAggressionMult
+      ) {
+        cpu.divisions += 1;
+        updatedArmies = deployRecruitedDivisionToMap({ ...nextState, armies: updatedArmies }, cpu.slug);
+      }
+
+      // 3. Coastal CPU builds ships to contest sea lanes
+      if ((cpu.navalDockyards ?? 0) > 0 && (cpu.navalPower ?? 0) < 42 && rng() < 0.25 * diffCfg.cpuAggressionMult) {
+        cpu.navalPower = (cpu.navalPower ?? 0) + 1;
+      }
+
+      // 4. Wartime mobilization of war support & conscription
+      if (cpuAtWar) {
+        cpu.warSupport = Math.min(100, cpu.warSupport + 2);
+        if (cpu.conscriptionLaw === 'volunteer_only') {
+          cpu.conscriptionLaw = 'limited_conscription';
+          cpu.mobilizedRate = Math.max(cpu.mobilizedRate, 0.025);
+        } else if (cpu.conscriptionLaw === 'limited_conscription' && cpu.warSupport >= 45) {
+          cpu.conscriptionLaw = 'extensive_conscription';
+          cpu.mobilizedRate = Math.max(cpu.mobilizedRate, 0.05);
+        }
+      }
+
+      updatedNations[cpu.slug] = recalcNationPower(cpu);
+    }
+    nextState = { ...nextState, nations: updatedNations, armies: updatedArmies };
+  }
+
+  // 3. Physical Province Troop Movement, Tactical Battles, Naval Invasions, Tile Conquest & Peace Conference!
   const currentYear = new Date(
     Date.UTC(nextState.startYear, nextState.startMonth - 1, nextState.startDay + dayIndex)
   ).getUTCFullYear();
@@ -2401,8 +2962,7 @@ export function advanceCampaignDay(
     recalcNationPower
   );
 
-  // 4. Rare, Geopolitically Sensible CPU -> Player Ultimatum check
-  //    Checks every 90 days after day 65 with a 150-day cooldown between incoming CPU ultimatums
+  // 4. Rare, Geopolitically Sensible CPU -> Player Ultimatum check (scaled by Difficulty)
   const recentCpuUltimatum = nextState.ultimatums.some(
     (u) => u.targetSlug === nextState.playerSlug && dayIndex - u.createdDay < 150
   );
@@ -2422,13 +2982,14 @@ export function advanceCampaignDay(
       .filter((entry) => entry.score > 0);
 
     const hasFlashpoint = scoredAggressors.some((e) => e.score >= 100);
-    const triggerChance = hasFlashpoint
+    const baseTriggerChance = hasFlashpoint
       ? nextState.worldTension >= 40
         ? 0.28
         : 0.2
       : nextState.worldTension >= 55
         ? 0.16
         : 0.1;
+    const triggerChance = Math.min(0.45, baseTriggerChance * diffCfg.cpuAggressionMult);
 
     if (scoredAggressors.length > 0 && rng() < triggerChance) {
       const totalWeight = scoredAggressors.reduce((acc, e) => acc + e.score, 0);
@@ -2444,7 +3005,12 @@ export function advanceCampaignDay(
 
       const demandType: UltimatumDemandType =
         aggressor.powerScore > currentPlayer.powerScore + 22 ? 'cambio_regime' : 'territorio';
-      const { chance, factors } = calculateUltimatumAcceptance(aggressor, currentPlayer, demandType);
+      const { chance, factors } = calculateUltimatumAcceptance(
+        aggressor,
+        currentPlayer,
+        demandType,
+        nextState.difficulty ?? 'normale'
+      );
       const incoming: Ultimatum = {
         id: `ult_cpu_${aggressor.slug}_${currentPlayer.slug}_${dayIndex}`,
         senderSlug: aggressor.slug,
@@ -2466,6 +3032,23 @@ export function advanceCampaignDay(
         title: `ULTIMATUM RICEVUTO DA ${aggressor.name.toUpperCase()}!`,
         detail: `${aggressor.name} intima ${demandType === 'territorio' ? 'cessioni territoriali e tributi' : 'un cambio di regime'}. Accetta o respingi per entrare in guerra.`,
       });
+    }
+  }
+
+  // 5. Ideology-Driven Narrative Story Event check!
+  if (
+    nextState.phase === 'playing' &&
+    !nextState.pendingIncomingUltimatum &&
+    !nextState.peaceConference &&
+    !nextState.activeStoryEvent
+  ) {
+    const nextStory = checkNextIdeologyStoryEvent(nextState);
+    if (nextStory) {
+      nextState = {
+        ...nextState,
+        activeStoryEvent: nextStory,
+        isSimPaused: true,
+      };
     }
   }
 

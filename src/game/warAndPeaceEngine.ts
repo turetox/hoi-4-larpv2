@@ -3,13 +3,16 @@ import {
   ArmyUnit,
   CampaignEvent,
   CampaignState,
+  DIFFICULTY_CONFIGS,
   NationRuntimeState,
+  NavalInvasionOrder,
   PeaceConferenceDemand,
   PeaceConferenceParticipant,
   PeaceConferenceState,
   ProvinceBattle,
   ProvinceTile,
   TERRAIN_DEFENSE_MOD,
+  TERRAIN_MODIFIERS,
   TERRAIN_MOVE_SPEED,
   WarParticipantContribution,
 } from './gameTypes';
@@ -17,6 +20,15 @@ import { rebalanceNationProvinceValues } from './worldMapGeometry';
 
 function prependEvent(events: CampaignEvent[], ev: CampaignEvent): CampaignEvent[] {
   return [ev, ...events].slice(0, 48);
+}
+
+export function getNationCoastalProvinces(
+  provinces: Record<string, ProvinceTile>,
+  slug: string
+): ProvinceTile[] {
+  return Object.values(provinces).filter(
+    (p) => (p.controllerSlug === slug || p.ownerSlug === slug) && p.isCoastal
+  );
 }
 
 export function getWarParticipants(war: ActiveWar): { attackers: string[]; defenders: string[] } {
@@ -204,6 +216,96 @@ export function orderArmyMove(
         : a
     ),
   };
+}
+
+/**
+ * Orders multiple selected player armies to march simultaneously toward targetProvinceId.
+ * Returns updated state + count of armies that received a valid route.
+ */
+export function orderMultipleArmiesMove(
+  state: CampaignState,
+  armyIds: string[],
+  targetProvinceId: string
+): CampaignState {
+  if (armyIds.length === 0) return state;
+  const idSet = new Set(armyIds);
+  let changed = false;
+
+  const updatedArmies = state.armies.map((army) => {
+    if (!idSet.has(army.id) || army.ownerSlug !== state.playerSlug) return army;
+    if (army.provinceId === targetProvinceId) {
+      if (army.path.length > 0 || army.inCombatWithProvinceId) {
+        changed = true;
+        return { ...army, path: [], moveProgress: 0, inCombatWithProvinceId: null };
+      }
+      return army;
+    }
+    const path = findProvincePath(state, army.ownerSlug, army.provinceId, targetProvinceId);
+    if (path.length === 0) return army;
+    changed = true;
+    return { ...army, path, moveProgress: 0, inCombatWithProvinceId: null };
+  });
+
+  return changed ? { ...state, armies: updatedArmies } : state;
+}
+
+/**
+ * Stops movement orders for one or more player armies.
+ */
+export function stopArmiesMovement(state: CampaignState, armyIds: string[]): CampaignState {
+  if (armyIds.length === 0) return state;
+  const idSet = new Set(armyIds);
+  return {
+    ...state,
+    armies: state.armies.map((a) =>
+      idSet.has(a.id) && a.ownerSlug === state.playerSlug
+        ? { ...a, path: [], moveProgress: 0, inCombatWithProvinceId: null }
+        : a
+    ),
+  };
+}
+
+/**
+ * Finds the best player army (shortest legal path, preferring idle units) to dispatch to targetProvinceId.
+ */
+export function findNearestPlayerArmyForProvince(
+  state: CampaignState,
+  targetProvinceId: string
+): ArmyUnit | null {
+  const playerArmies = state.armies.filter((a) => a.ownerSlug === state.playerSlug);
+  if (playerArmies.length === 0) return null;
+
+  let bestArmy: ArmyUnit | null = null;
+  let bestScore = Number.POSITIVE_INFINITY;
+
+  for (const army of playerArmies) {
+    if (army.provinceId === targetProvinceId) continue;
+    const path = findProvincePath(state, army.ownerSlug, army.provinceId, targetProvinceId);
+    if (path.length === 0) continue;
+    const busyPenalty = army.path.length > 0 ? 1.5 : 0;
+    const score = path.length + busyPenalty;
+    if (score < bestScore) {
+      bestScore = score;
+      bestArmy = army;
+    }
+  }
+  return bestArmy;
+}
+
+/**
+ * Estimates total march days along a province path accounting for terrain speed modifiers.
+ */
+export function estimatePathMarchDays(
+  provinces: Record<string, ProvinceTile>,
+  path: string[]
+): number {
+  let days = 0;
+  for (const pid of path) {
+    const prov = provinces[pid];
+    const speed = prov ? TERRAIN_MODIFIERS[prov.terrain].speedPointsPerDay : 25;
+    days += Math.ceil(100 / Math.max(10, speed));
+  }
+  return days;
 }
 
 /**
@@ -978,6 +1080,9 @@ export function finalizePeaceConference(
     nations,
     provinces,
     armies: nextArmies,
+    navalInvasions: (preFinal.navalInvasions ?? []).filter(
+      (inv) => !conf.losers.includes(inv.targetSlug) && !conf.losers.includes(inv.ownerSlug)
+    ),
     activeBattles: [],
     wars: remainingWars,
     peaceConference: null,
@@ -1027,15 +1132,56 @@ export function simulateDailyWarfareAndTroops(
   }));
 
   let armies: ArmyUnit[] = state.armies.map((a) => ({ ...a, path: [...a.path] }));
+  let navalInvasions: NavalInvasionOrder[] = (state.navalInvasions ?? []).map((n) => ({ ...n }));
   let events = state.events;
   const activeBattles: ProvinceBattle[] = [];
+  const diffCfg = DIFFICULTY_CONFIGS[state.difficulty ?? 'normale'];
+  const simView: CampaignState = { ...state, nations, provinces, wars, armies, navalInvasions };
 
-  // 1. CPU AI Orders for all non-player armies at war
+  // 1. Smarter Tactical CPU AI Orders for all non-player armies at war
   if (wars.length > 0) {
     const warringSlugs = new Set<string>();
     for (const w of wars) {
       w.attackers.forEach((s) => warringSlugs.add(s));
       w.defenders.forEach((s) => warringSlugs.add(s));
+    }
+
+    // Track chosen target provinces per CPU nation to spread forces across fronts instead of clumping
+    const cpuAssignedTargets = new Map<string, Set<string>>();
+    const getAssigned = (slug: string) => {
+      let set = cpuAssignedTargets.get(slug);
+      if (!set) {
+        set = new Set<string>();
+        cpuAssignedTargets.set(slug, set);
+      }
+      return set;
+    };
+
+    // Pre-register already moving CPU targets
+    for (const u of armies) {
+      if (u.ownerSlug !== state.playerSlug && u.path.length > 0) {
+        getAssigned(u.ownerSlug).add(u.path[u.path.length - 1]);
+      }
+    }
+
+    // Identify threatened capitals / core VPs for each warring CPU nation
+    const threatenedCapitals = new Map<string, ProvinceTile>();
+    for (const slug of warringSlugs) {
+      if (slug === state.playerSlug) continue;
+      const cap = Object.values(provinces).find(
+        (p) => p.ownerSlug === slug && p.controllerSlug === slug && p.isCapital
+      );
+      if (!cap) continue;
+      const enemyNearCap = cap.neighbors.some((nid) => {
+        const np = provinces[nid];
+        return np && areNationsAtWar(simView, slug, np.controllerSlug);
+      });
+      const garrisonOnCap = armies
+        .filter((u) => u.provinceId === cap.id && (u.ownerSlug === slug || areNationsWarAllies(simView, slug, u.ownerSlug)))
+        .reduce((s, u) => s + u.divisions, 0);
+      if (enemyNearCap && garrisonOnCap < 4) {
+        threatenedCapitals.set(slug, cap);
+      }
     }
 
     for (const army of armies) {
@@ -1045,50 +1191,363 @@ export function simulateDailyWarfareAndTroops(
 
       const currProv = provinces[army.provinceId];
       if (!currProv) continue;
+      const assigned = getAssigned(army.ownerSlug);
 
-      // Prefer adjacent enemy province first (especially undefended!)
+      // Reorganize low-org units instead of launching suicidal attacks
+      if (army.organization < 42) {
+        continue;
+      }
+
+      // Priority A: Defend threatened undefended capital!
+      const threatenedCap = threatenedCapitals.get(army.ownerSlug);
+      if (
+        threatenedCap &&
+        army.provinceId !== threatenedCap.id &&
+        !assigned.has(threatenedCap.id)
+      ) {
+        const defPath = findProvincePath(simView, army.ownerSlug, army.provinceId, threatenedCap.id);
+        if (defPath.length > 0 && defPath.length <= 4) {
+          army.path = defPath;
+          army.moveProgress = 0;
+          assigned.add(threatenedCap.id);
+          continue;
+        }
+      }
+
+      // Priority B: Evaluate adjacent enemy provinces with smart tactical scoring
       const adjEnemy = currProv.neighbors
         .map((nid) => provinces[nid])
-        .filter((p) => p && areNationsAtWar(state, army.ownerSlug, p.controllerSlug));
+        .filter((p) => p && areNationsAtWar(simView, army.ownerSlug, p.controllerSlug));
 
       if (adjEnemy.length > 0) {
-        adjEnemy.sort((a, b) => {
-          const aDef = armies.some(
-            (u) => u.provinceId === a.id && areNationsAtWar(state, army.ownerSlug, u.ownerSlug)
-          );
-          const bDef = armies.some(
-            (u) => u.provinceId === b.id && areNationsAtWar(state, army.ownerSlug, u.ownerSlug)
-          );
-          if (aDef !== bDef) return aDef ? 1 : -1;
-          return (b.isCapital ? 20 : b.victoryPoints) - (a.isCapital ? 20 : a.victoryPoints);
+        const scoredAdj = adjEnemy
+          .map((tile) => {
+            const defDivs = armies
+              .filter(
+                (u) =>
+                  u.provinceId === tile.id &&
+                  areNationsAtWar(simView, army.ownerSlug, u.ownerSlug)
+              )
+              .reduce((sum, u) => sum + u.divisions, 0);
+
+            const terrainMod = TERRAIN_DEFENSE_MOD[tile.terrain] ?? 1.0;
+            const effectiveDef = defDivs * terrainMod;
+
+            let score = tile.victoryPoints * 2 + (tile.isCapital ? 34 : 0);
+            if (tile.ownerSlug === army.ownerSlug) score += 40; // liberate core first
+            if (defDivs === 0) {
+              score += 48; // grab undefended flank
+            } else if (army.divisions >= effectiveDef * 1.15) {
+              score += 18; // favorable breakthrough
+            } else if (army.divisions < effectiveDef * 0.78) {
+              score -= 65; // avoid suicidal assault into entrenched mountain/city
+            } else {
+              score -= 12;
+            }
+            if (assigned.has(tile.id)) score -= 24; // avoid clumping all armies on 1 tile
+            return { tile, score, defDivs, effectiveDef };
+          })
+          .sort((a, b) => b.score - a.score);
+
+        const bestAdj = scoredAdj[0];
+        if (bestAdj && (bestAdj.defDivs === 0 || bestAdj.score > -20 || army.divisions >= bestAdj.effectiveDef * 0.85)) {
+          army.path = [bestAdj.tile.id];
+          army.moveProgress = 0;
+          assigned.add(bestAdj.tile.id);
+          continue;
+        }
+        // If all adjacent enemies are heavily fortified and we are outnumbered, hold line & entrench!
+        continue;
+      }
+
+      // Priority C: Advance toward closest reachable enemy province (preferring unassigned flanks)
+      const enemyProvs = Object.values(provinces).filter((p) =>
+        areNationsAtWar(simView, army.ownerSlug, p.controllerSlug)
+      );
+      if (enemyProvs.length > 0) {
+        enemyProvs.sort((a, b) => {
+          const da =
+            Math.hypot(a.center[0] - currProv.center[0], a.center[1] - currProv.center[1]) -
+            (a.isCapital ? 18 : 0) +
+            (assigned.has(a.id) ? 35 : 0);
+          const db =
+            Math.hypot(b.center[0] - currProv.center[0], b.center[1] - currProv.center[1]) -
+            (b.isCapital ? 18 : 0) +
+            (assigned.has(b.id) ? 35 : 0);
+          return da - db;
         });
-        army.path = [adjEnemy[0].id];
-        army.moveProgress = 0;
-      } else {
-        // March toward closest enemy province
-        const enemyProvs = Object.values(provinces).filter((p) =>
-          areNationsAtWar(state, army.ownerSlug, p.controllerSlug)
-        );
-        if (enemyProvs.length > 0) {
-          enemyProvs.sort(
-            (a, b) =>
-              Math.hypot(a.center[0] - currProv.center[0], a.center[1] - currProv.center[1]) -
-              Math.hypot(b.center[0] - currProv.center[0], b.center[1] - currProv.center[1])
-          );
-          const path = findProvincePath(
-            { ...state, provinces, wars },
-            army.ownerSlug,
-            army.provinceId,
-            enemyProvs[0].id
-          );
+
+        let dispatched = false;
+        for (const candidate of enemyProvs.slice(0, 4)) {
+          const path = findProvincePath(simView, army.ownerSlug, army.provinceId, candidate.id);
           if (path.length > 0) {
             army.path = path;
             army.moveProgress = 0;
+            assigned.add(candidate.id);
+            dispatched = true;
+            break;
+          }
+        }
+
+        // Priority D: Overseas CPU Naval Invasion when no land path exists & CPU has fleet + coastal port!
+        const cpuNation = nations[army.ownerSlug];
+        const cpuAlreadyInvading = navalInvasions.some((inv) => inv.ownerSlug === army.ownerSlug);
+        const navInterval = Math.max(10, Math.round(22 / diffCfg.cpuAggressionMult));
+        if (
+          !dispatched &&
+          !cpuAlreadyInvading &&
+          state.dayIndex % navInterval === 0 &&
+          cpuNation &&
+          (cpuNation.navalPower ?? 0) >= 4 &&
+          army.divisions >= 3
+        ) {
+          const cpuPorts = getNationCoastalProvinces(provinces, army.ownerSlug);
+          const enemyPorts = enemyProvs.filter((p) => p.isCoastal);
+          if (cpuPorts.length > 0 && enemyPorts.length > 0) {
+            const originPort = cpuPorts[0];
+            enemyPorts.sort(
+              (a, b) =>
+                Math.hypot(a.center[0] - originPort.center[0], a.center[1] - originPort.center[1]) -
+                Math.hypot(b.center[0] - originPort.center[0], b.center[1] - originPort.center[1])
+            );
+            const targetPort = enemyPorts[0];
+            const embarkDivs = Math.min(4, Math.max(2, Math.floor(army.divisions * 0.55)));
+            if (army.divisions > embarkDivs) {
+              army.divisions -= embarkDivs;
+              const dist = Math.hypot(
+                targetPort.center[0] - originPort.center[0],
+                targetPort.center[1] - originPort.center[1]
+              );
+              const daysTotal = Math.max(4, Math.min(11, Math.round(3 + dist / 45)));
+              const shipsAssigned = Math.max(3, Math.min(cpuNation.navalPower, embarkDivs * 2 + 2));
+              navalInvasions.push({
+                id: `nav_cpu_${army.ownerSlug}_${state.dayIndex}_${targetPort.id}`,
+                ownerSlug: army.ownerSlug,
+                targetSlug: targetPort.controllerSlug,
+                originProvinceId: originPort.id,
+                targetProvinceId: targetPort.id,
+                divisions: embarkDivs,
+                shipsAssigned,
+                daysTotal,
+                daysRemaining: daysTotal,
+                status: 'preparing',
+              });
+              if (targetPort.ownerSlug === state.playerSlug || targetPort.controllerSlug === state.playerSlug) {
+                events = prependEvent(events, {
+                  id: `evt_cpu_nav_warn_${state.dayIndex}_${army.ownerSlug}`,
+                  day: state.dayIndex,
+                  dateLabel,
+                  tone: 'war',
+                  title: `Allerta Navale: ${cpuNation.name} prepara uno sbarco!`,
+                  detail: `I ricognitori segnalano un convoglio anfibio nemico (${embarkDivs} div., ${shipsAssigned} navi) diretto verso ${targetPort.name}.`,
+                });
+              }
+            }
           }
         }
       }
     }
   }
+
+  // 1b. Process active Naval Amphibious Invasions (sea transit, fleet interception & beachhead assault!)
+  const remainingInvasions: NavalInvasionOrder[] = [];
+  for (const inv of navalInvasions) {
+    const owner = nations[inv.ownerSlug];
+    const targetProv = provinces[inv.targetProvinceId];
+    if (
+      !owner ||
+      owner.annexedBy ||
+      !targetProv ||
+      !areNationsAtWar(simView, inv.ownerSlug, targetProv.controllerSlug)
+    ) {
+      // War ended or target already friendly: return embarked divisions safely home
+      if (owner && !owner.annexedBy) {
+        const home =
+          provinces[inv.originProvinceId] ??
+          Object.values(provinces).find((p) => p.controllerSlug === inv.ownerSlug);
+        if (home) {
+          armies.push({
+            id: `army_ret_${inv.id}`,
+            ownerSlug: inv.ownerSlug,
+            name: `Corpo Anfibio (${home.name.split(' ')[0]})`,
+            divisions: inv.divisions,
+            organization: 85,
+            provinceId: home.id,
+            path: [],
+            moveProgress: 0,
+            inCombatWithProvinceId: null,
+          });
+        }
+      }
+      continue;
+    }
+
+    const nextRem = inv.daysRemaining - 1;
+    if (nextRem > 0) {
+      const progress = 1 - nextRem / Math.max(1, inv.daysTotal);
+      remainingInvasions.push({
+        ...inv,
+        daysRemaining: nextRem,
+        status: progress < 0.3 ? 'preparing' : nextRem === 1 ? 'landing' : 'at_sea',
+      });
+      continue;
+    }
+
+    // AMPHIBIOUS LANDING RESOLUTION!
+    const defSlug = targetProv.controllerSlug;
+    const defNation = nations[defSlug];
+    const war = wars.find((w) => {
+      const p = getWarParticipants(w);
+      return (
+        (p.attackers.includes(inv.ownerSlug) && p.defenders.includes(defSlug)) ||
+        (p.defenders.includes(inv.ownerSlug) && p.attackers.includes(defSlug))
+      );
+    });
+
+    // Step 1: Naval interception check against defender's coastal fleet
+    const atkNavalEff =
+      inv.shipsAssigned * (1 + (owner.navalAttackBonus ?? 0)) * (inv.ownerSlug === state.playerSlug ? 1 : diffCfg.cpuCombatMult);
+    const defNavalEff =
+      (defNation?.navalPower ?? 0) * (defSlug === state.playerSlug ? 1 : diffCfg.cpuCombatMult);
+
+    let landedDivisions = inv.divisions;
+    let navalSupremacyBonus = 1.0;
+    if (defNavalEff > atkNavalEff * 1.55) {
+      // Defender intercepts convoy heavily
+      const shipLoss = Math.max(1, Math.min(owner.navalPower, Math.round(inv.shipsAssigned * 0.35)));
+      owner.navalPower = Math.max(0, owner.navalPower - shipLoss);
+      if (landedDivisions > 1) landedDivisions -= 1;
+      navalSupremacyBonus = 0.78;
+    } else if (atkNavalEff > defNavalEff * 1.15) {
+      navalSupremacyBonus = 1.18;
+      if (defNation && defNation.navalPower > 0) {
+        defNation.navalPower = Math.max(0, defNation.navalPower - 1);
+      }
+    }
+
+    // Step 2: Beachhead battle against enemy garrison on targetProv
+    const defendersInTile = armies.filter(
+      (u) =>
+        u.provinceId === targetProv.id &&
+        areNationsAtWar(simView, inv.ownerSlug, u.ownerSlug)
+    );
+    const totalDefDivs = defendersInTile.reduce((s, u) => s + u.divisions, 0);
+    const atkMult = inv.ownerSlug === state.playerSlug ? 1 : diffCfg.cpuCombatMult;
+    const defMult = defSlug === state.playerSlug ? 1 : diffCfg.cpuCombatMult;
+
+    const targetTerrainSpec = TERRAIN_MODIFIERS[targetProv.terrain];
+    const amphibiousStrength =
+      landedDivisions *
+      (1 + owner.militaryAttackBonus + (owner.navalAttackBonus ?? 0)) *
+      Math.max(0.55, 1 + targetTerrainSpec.attackMod) *
+      navalSupremacyBonus *
+      0.92 *
+      atkMult;
+    const beachDefense =
+      totalDefDivs *
+      (1 + (defNation?.militaryDefenseBonus ?? 0)) *
+      (1 + targetTerrainSpec.defenseMod) *
+      1.12 *
+      defMult;
+
+    const landingSuccess = totalDefDivs === 0 || amphibiousStrength >= beachDefense * (0.88 + rng() * 0.24);
+
+    if (landingSuccess) {
+      // Retreat or destroy coastal defenders
+      for (const d of defendersInTile) {
+        const retreatProv = targetProv.neighbors
+          .map((nid) => provinces[nid])
+          .find(
+            (p) =>
+              p &&
+              (p.controllerSlug === d.ownerSlug ||
+                areNationsWarAllies(simView, d.ownerSlug, p.controllerSlug))
+          );
+        if (retreatProv) {
+          d.provinceId = retreatProv.id;
+          d.path = [];
+          d.organization = Math.max(20, d.organization - 45);
+        } else {
+          d.divisions = 0;
+        }
+      }
+      armies = armies.filter((a) => a.divisions > 0);
+
+      targetProv.controllerSlug = inv.ownerSlug;
+      armies.push({
+        id: `army_amph_${inv.id}`,
+        ownerSlug: inv.ownerSlug,
+        name: `Corpo da Sbarco (${targetProv.name.split(' ')[0]})`,
+        divisions: landedDivisions,
+        organization: totalDefDivs > 0 ? 68 : 92,
+        provinceId: targetProv.id,
+        path: [],
+        moveProgress: 0,
+        inCombatWithProvinceId: null,
+      });
+
+      if (war) {
+        const c = ensureContribution(war, inv.ownerSlug);
+        c.provincesConquered += 1;
+        c.vpConquered += targetProv.victoryPoints;
+        c.warScorePoints += targetProv.victoryPoints * 28;
+      }
+
+      if (
+        inv.ownerSlug === state.playerSlug ||
+        targetProv.ownerSlug === state.playerSlug ||
+        defSlug === state.playerSlug
+      ) {
+        events = prependEvent(events, {
+          id: `evt_amph_win_${state.dayIndex}_${targetProv.id}`,
+          day: state.dayIndex,
+          dateLabel,
+          tone: inv.ownerSlug === state.playerSlug ? 'success' : 'war',
+          title: `Sbarco Anfibio riuscito a ${targetProv.name}!`,
+          detail: `${owner.name} ha stabilito una testa di ponte a ${targetProv.name} con ${landedDivisions} divisioni sotto copertura della flotta (${inv.shipsAssigned} navi).`,
+        });
+      }
+    } else {
+      // Landing repulsed! Inflict org damage on defenders, return surviving divisions to origin
+      for (const d of defendersInTile) {
+        d.organization = Math.max(25, d.organization - 28);
+      }
+      const surviving = Math.max(1, landedDivisions - 1);
+      owner.divisions = Math.max(1, owner.divisions - (inv.divisions - surviving));
+      owner.navalPower = Math.max(0, owner.navalPower - 1);
+      const originProv =
+        provinces[inv.originProvinceId] ??
+        Object.values(provinces).find((p) => p.controllerSlug === inv.ownerSlug);
+      if (originProv) {
+        armies.push({
+          id: `army_rep_${inv.id}`,
+          ownerSlug: inv.ownerSlug,
+          name: `Superstiti Sbarco (${originProv.name.split(' ')[0]})`,
+          divisions: surviving,
+          organization: 40,
+          provinceId: originProv.id,
+          path: [],
+          moveProgress: 0,
+          inCombatWithProvinceId: null,
+        });
+      }
+      if (
+        inv.ownerSlug === state.playerSlug ||
+        targetProv.ownerSlug === state.playerSlug ||
+        defSlug === state.playerSlug
+      ) {
+        events = prependEvent(events, {
+          id: `evt_amph_fail_${state.dayIndex}_${targetProv.id}`,
+          day: state.dayIndex,
+          dateLabel,
+          tone: inv.ownerSlug === state.playerSlug ? 'warning' : 'success',
+          title: `Sbarco Anfibio respinto a ${targetProv.name}`,
+          detail: `Le difese costiere di ${defNation?.name ?? defSlug} hanno contenuto l'assalto navale di ${owner.name}. ${surviving} divisioni rientrano al porto.`,
+        });
+      }
+    }
+  }
+  navalInvasions = remainingInvasions;
 
   // 2. Advance every marching ArmyUnit & resolve Province Battles / Tile Conquest!
   const destroyedArmyIds = new Set<string>();
@@ -1101,10 +1560,27 @@ export function simulateDailyWarfareAndTroops(
       continue;
     }
 
-    // Passive organization recovery when stationary & not in combat
+    // Passive organization recovery & harsh-terrain logistics when stationary
+    const currentProv = provinces[army.provinceId];
+    const currentTerrainSpec = currentProv ? TERRAIN_MODIFIERS[currentProv.terrain] : TERRAIN_MODIFIERS.pianura;
+
     if (army.path.length === 0) {
-      army.organization = Math.min(100, army.organization + 5);
+      const orgGain = Math.max(
+        2,
+        5 +
+          currentTerrainSpec.orgRecoveryDelta +
+          (army.ownerSlug !== state.playerSlug ? diffCfg.cpuOrgRecoveryBonus : 0)
+      );
+      army.organization = Math.min(100, army.organization + orgGain);
       army.inCombatWithProvinceId = null;
+      // Mild supply attrition when stationed in harsh terrain during active war
+      const isAtWar = wars.some((w) => {
+        const p = getWarParticipants(w);
+        return p.attackers.includes(army.ownerSlug) || p.defenders.includes(army.ownerSlug);
+      });
+      if (isAtWar && currentTerrainSpec.attritionPerDay > 0) {
+        owner.casualties += Math.round(currentTerrainSpec.attritionPerDay * Math.max(1, army.divisions * 0.25));
+      }
       continue;
     }
 
@@ -1167,11 +1643,20 @@ export function simulateDailyWarfareAndTroops(
                 : 0.1) + (nextProv.isCapital ? 0.18 : 0)
         : 0;
 
+      const atkDiffMult = army.ownerSlug !== state.playerSlug ? diffCfg.cpuCombatMult : 1.0;
+      const defDiffMult = primaryDef.ownerSlug !== state.playerSlug ? diffCfg.cpuCombatMult : 1.0;
+
+      const terrainSpec = TERRAIN_MODIFIERS[nextProv.terrain];
+      const terrainAtkMult = Math.max(0.55, 1 + terrainSpec.attackMod);
+      const terrainDefMult = 1 + terrainSpec.defenseMod;
+
       const atkStrength =
         army.divisions *
         (0.55 + (army.organization / 100) * 0.45) *
         (1 + owner.militaryAttackBonus + (owner.warSupport / 100) * 0.2) *
-        stanceAtk;
+        terrainAtkMult *
+        stanceAtk *
+        atkDiffMult;
       const defStrength =
         totalDefDivs *
         (0.55 + (primaryDef.organization / 100) * 0.45) *
@@ -1179,7 +1664,8 @@ export function simulateDailyWarfareAndTroops(
           (defNation?.militaryDefenseBonus ?? 0) +
           ((defNation?.warSupport ?? 50) / 100) * 0.2 +
           smallNationDefBonus) *
-        TERRAIN_DEFENSE_MOD[nextProv.terrain];
+        terrainDefMult *
+        defDiffMult;
 
       const atkRatio = atkStrength / Math.max(0.1, atkStrength + defStrength);
       const rawOrgDamageToDef = Math.round(14 + atkRatio * 34 + rng() * 6);
@@ -1300,7 +1786,8 @@ export function simulateDailyWarfareAndTroops(
 
     // Unopposed March (friendly transit OR undefended enemy tile!)
     army.inCombatWithProvinceId = null;
-    const baseSpeed = TERRAIN_MOVE_SPEED[nextProv.terrain] ?? 26;
+    const marchTerrainSpec = TERRAIN_MODIFIERS[nextProv.terrain];
+    const baseSpeed = marchTerrainSpec.speedPointsPerDay ?? TERRAIN_MOVE_SPEED[nextProv.terrain] ?? 26;
     const war = isEnemyProvince
       ? wars.find((w) => {
           const p = getWarParticipants(w);
@@ -1309,6 +1796,12 @@ export function simulateDailyWarfareAndTroops(
       : undefined;
     const stanceSpeedMult =
       war && war.attackerSlug === army.ownerSlug && war.attackerStance === 'blitz' ? 1.32 : 1.0;
+
+    // Harsh terrain marching inflicts mild attrition & logistical fatigue
+    if (marchTerrainSpec.attritionPerDay > 0) {
+      owner.casualties += Math.round(marchTerrainSpec.attritionPerDay * Math.max(1, army.divisions * 0.35));
+      army.organization = Math.max(35, army.organization - 1);
+    }
 
     army.moveProgress += Math.round(baseSpeed * stanceSpeedMult);
 
@@ -1483,6 +1976,7 @@ export function simulateDailyWarfareAndTroops(
     nations,
     provinces,
     armies,
+    navalInvasions,
     activeBattles,
     wars: remainingWars,
     peaceConference: openedPeaceConference ?? state.peaceConference,

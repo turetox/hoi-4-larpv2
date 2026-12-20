@@ -7,8 +7,19 @@ import type {
 } from 'topojson-specification';
 import countries110m from 'world-atlas/countries-110m.json';
 import { EraId, StateRecord } from '../data/types';
-import { ContinentKey, CustomGeoBounds, ProvinceTile, TerrainType, TheaterId } from './gameTypes';
-import { buildEraMemberToSovereignMap, WW2_CHINA_FACTION_SLUGS } from './historicalBorders';
+import { ContinentKey, CustomGeoBounds, ProvinceTile, TerrainType, TheaterId, TileCity } from './gameTypes';
+import {
+  buildEraMemberToSovereignMap,
+  MEDITERRANEAN_NORTH_AFRICA_SLUGS,
+  WW2_CHINA_FACTION_SLUGS,
+} from './historicalBorders';
+import {
+  buildRegionAndCitiesForSeed,
+  CURATED_REGION_SUBTILES_BY_SLUG,
+  distributeRegionCitiesAcrossSubTiles,
+  REAL_FALLBACK_REGIONS_BY_SLUG,
+  slugifyRegionKey,
+} from './realRegionsAndCities';
 import { getNationLonLat } from './worldGeoData';
 
 export const MAP_WIDTH = 1200;
@@ -17,34 +28,65 @@ export const MAP_HEIGHT = 600;
 export type TheaterGeoBounds = CustomGeoBounds;
 
 /**
- * Dedicated full-canvas (1200 x 600) geographic bounds for every Theater Mode.
- * Regional theaters project directly onto the full war table so every state,
- * coastline, and land province is 2x–6x larger, sharper, and easier to command.
+ * Tight, authentic geographic bounds for every Theater Mode.
+ * Regional & Custom theaters use true conformal Web Mercator (C1-damped above ±64°)
+ * so EVERY country from North Africa & the Mediterranean to Northern Europe & Eurasia
+ * preserves its exact 1:1 undistorted cartographic shape with ZERO stretching or squishing.
  */
 export const THEATER_GEO_BOUNDS: Record<TheaterId, TheaterGeoBounds> = {
   world: { minLon: -180, maxLon: 180, minLat: -56, maxLat: 82 },
-  europa_eurasia: { minLon: -24, maxLon: 144, minLat: 33, maxLat: 73 },
-  nord_america: { minLon: -172, maxLon: -48, minLat: 6, maxLat: 74 },
-  sud_america: { minLon: -115, maxLon: -5, minLat: -57, maxLat: 15 },
-  asia: { minLon: 48, maxLon: 162, minLat: -13, maxLat: 56 },
-  medio_oriente: { minLon: 18, maxLon: 72, minLat: 10, maxLat: 44 },
-  africa: { minLon: -48, maxLon: 84, minLat: -37, maxLat: 39 },
+  europa_eurasia: { minLon: -14, maxLon: 148, minLat: 19, maxLat: 70 },
+  nord_america: { minLon: -168, maxLon: -52, minLat: 8, maxLat: 68 },
+  sud_america: { minLon: -83, maxLon: -33, minLat: -55, maxLat: 12.5 },
+  asia: { minLon: 50, maxLon: 152, minLat: -11, maxLat: 55 },
+  medio_oriente: { minLon: 22, maxLon: 66, minLat: 11, maxLat: 43 },
+  africa: { minLon: -19, maxLon: 53, minLat: -34.5, maxLat: 37.0 },
   custom: { minLon: -180, maxLon: 180, minLat: -56, maxLat: 82 },
 };
 
 export const CONTINENT_GEO_BOUNDS: Record<ContinentKey, TheaterGeoBounds> = {
-  europa_eurasia: { minLon: -14, maxLon: 142, minLat: 34, maxLat: 72 },
-  nord_america: { minLon: -168, maxLon: -52, minLat: 7, maxLat: 73 },
-  sud_america: { minLon: -84, maxLon: -32, minLat: -56, maxLat: 14 },
+  europa_eurasia: { minLon: -14, maxLon: 146, minLat: 19, maxLat: 70 },
+  nord_america: { minLon: -168, maxLon: -52, minLat: 8, maxLat: 68 },
+  sud_america: { minLon: -83, maxLon: -33, minLat: -55, maxLat: 12.5 },
   asia: { minLon: 52, maxLon: 152, minLat: -11, maxLat: 55 },
-  medio_oriente: { minLon: 24, maxLon: 65, minLat: 12, maxLat: 43 },
-  africa: { minLon: -20, maxLon: 54, minLat: -36, maxLat: 38 },
+  medio_oriente: { minLon: 22, maxLon: 66, minLat: 11, maxLat: 43 },
+  africa: { minLon: -19, maxLon: 53, minLat: -34.5, maxLat: 37.0 },
   oceania: { minLon: 110, maxLon: 180, minLat: -48, maxLat: 6 },
 };
 
+const DEG_TO_RAD = Math.PI / 180;
+const RAD_TO_DEG = 180 / Math.PI;
+// Pure conformal Web Mercator across [-64°, +64°], smoothly C1-damped above ±64° to avoid polar blow-up
+const MERC_KNEE_DEG = 64;
+const MERC_KNEE_RAD = MERC_KNEE_DEG * DEG_TO_RAD;
+const MERC_KNEE_Y = Math.log(Math.tan(Math.PI / 4 + MERC_KNEE_RAD / 2));
+const MERC_KNEE_SLOPE = 1 / Math.cos(MERC_KNEE_RAD);
+
+export function latToMercY(latDeg: number): number {
+  const clamped = Math.max(-80, Math.min(82, latDeg));
+  if (clamped > MERC_KNEE_DEG) {
+    return MERC_KNEE_Y + (clamped - MERC_KNEE_DEG) * DEG_TO_RAD * MERC_KNEE_SLOPE;
+  }
+  if (clamped < -MERC_KNEE_DEG) {
+    return -MERC_KNEE_Y + (clamped + MERC_KNEE_DEG) * DEG_TO_RAD * MERC_KNEE_SLOPE;
+  }
+  return Math.log(Math.tan(Math.PI / 4 + (clamped * DEG_TO_RAD) / 2));
+}
+
+export function mercYToLat(my: number): number {
+  if (my > MERC_KNEE_Y) {
+    return MERC_KNEE_DEG + ((my - MERC_KNEE_Y) / MERC_KNEE_SLOPE) * RAD_TO_DEG;
+  }
+  if (my < -MERC_KNEE_Y) {
+    return -MERC_KNEE_DEG + ((my + MERC_KNEE_Y) / MERC_KNEE_SLOPE) * RAD_TO_DEG;
+  }
+  return (2 * Math.atan(Math.exp(my)) - Math.PI / 2) * RAD_TO_DEG;
+}
+
 /**
- * Computes a tight, aspect-ratio-preserving (2:1) enlarged geographic bounding box
- * for any combination of user-selected continents in Custom Game Mode.
+ * Computes a tight geographic bounding box for any combination of user-selected continents.
+ * Because non-world projections are strictly conformal Web Mercator,
+ * we keep the bounds tight around the real landmasses with zero wasted ocean padding!
  */
 export function computeCustomGeoBounds(continents: ContinentKey[]): TheaterGeoBounds {
   if (!continents || continents.length === 0) {
@@ -65,33 +107,87 @@ export function computeCustomGeoBounds(continents: ContinentKey[]): TheaterGeoBo
     if (b.minLat < minLat) minLat = b.minLat;
     if (b.maxLat > maxLat) maxLat = b.maxLat;
   }
-  // Add modest cartographic breathing margin
-  minLon = Math.max(-180, minLon - 6);
-  maxLon = Math.min(180, maxLon + 6);
-  minLat = Math.max(-58, minLat - 4);
-  maxLat = Math.min(82, maxLat + 4);
-
-  // Harmonize lon/lat ratio (~2.0..2.5x) so shapes are never stretched horizontally or vertically
-  const lonSpan = maxLon - minLon;
-  const latSpan = maxLat - minLat;
-  const targetRatio = 2.05;
-  if (lonSpan / Math.max(10, latSpan) < targetRatio) {
-    const desiredLon = Math.min(360, latSpan * targetRatio);
-    const centerLon = (minLon + maxLon) / 2;
-    minLon = Math.max(-180, centerLon - desiredLon / 2);
-    maxLon = Math.min(180, centerLon + desiredLon / 2);
-  } else if (lonSpan / Math.max(10, latSpan) > 3.1) {
-    const desiredLat = Math.min(140, lonSpan / 2.6);
-    const centerLat = (minLat + maxLat) / 2;
-    minLat = Math.max(-58, centerLat - desiredLat / 2);
-    maxLat = Math.min(82, centerLat + desiredLat / 2);
-  }
+  minLon = Math.max(-180, minLon - 4);
+  maxLon = Math.min(180, maxLon + 4);
+  minLat = Math.max(-58, minLat - 3);
+  maxLat = Math.min(82, maxLat + 3);
 
   return {
     minLon: Number(minLon.toFixed(1)),
     maxLon: Number(maxLon.toFixed(1)),
     minLat: Number(minLat.toFixed(1)),
     maxLat: Number(maxLat.toFixed(1)),
+  };
+}
+
+interface TheaterProjectionParams {
+  bounds: TheaterGeoBounds;
+  pxPerDegLon: number;
+  pxPerDegLat: number;
+  offsetX: number;
+  offsetY: number;
+  cosLat: number;
+  isIsotropic: boolean;
+  isConformal: boolean;
+  k: number;
+  myMin: number;
+  myMax: number;
+}
+
+export function getTheaterProjectionParams(
+  theater: TheaterId = 'world',
+  customBounds?: TheaterGeoBounds
+): TheaterProjectionParams {
+  const b = customBounds ?? THEATER_GEO_BOUNDS[theater] ?? THEATER_GEO_BOUNDS.world;
+  const lonSpan = Math.max(5, b.maxLon - b.minLon);
+  const latSpan = Math.max(5, b.maxLat - b.minLat);
+
+  // Full world uses classic 2:1 global equirectangular war-table projection
+  const isFullWorld = theater === 'world' || (lonSpan >= 340 && latSpan >= 130);
+  if (isFullWorld) {
+    return {
+      bounds: b,
+      pxPerDegLon: MAP_WIDTH / lonSpan,
+      pxPerDegLat: MAP_HEIGHT / latSpan,
+      offsetX: 0,
+      offsetY: 0,
+      cosLat: (MAP_WIDTH / lonSpan) / (MAP_HEIGHT / latSpan),
+      isIsotropic: false,
+      isConformal: false,
+      k: 0,
+      myMin: 0,
+      myMax: 0,
+    };
+  }
+
+  // Regional & Custom theaters: TRUE CONFORMAL WEB MERCATOR (C1-damped above ±64°)!
+  // Eliminates ALL latitude-dependent stretching and squishing across North Africa,
+  // Mediterranean, Europe, Scandinavia, Eurasia, Americas, Asia, and Africa!
+  const lonSpanRad = lonSpan * DEG_TO_RAD;
+  const myMin = latToMercY(b.minLat);
+  const myMax = latToMercY(b.maxLat);
+  const mySpan = Math.max(0.05, myMax - myMin);
+  const k = Math.min(MAP_WIDTH / lonSpanRad, MAP_HEIGHT / mySpan);
+  const pxPerDegLon = k * DEG_TO_RAD;
+  const avgPxPerDegLat = (mySpan * k) / latSpan;
+  const projectedW = lonSpanRad * k;
+  const projectedH = mySpan * k;
+  const offsetX = (MAP_WIDTH - projectedW) / 2;
+  const offsetY = (MAP_HEIGHT - projectedH) / 2;
+  const midLat = (b.minLat + b.maxLat) / 2;
+
+  return {
+    bounds: b,
+    pxPerDegLon,
+    pxPerDegLat: avgPxPerDegLat,
+    offsetX,
+    offsetY,
+    cosLat: Math.cos(midLat * DEG_TO_RAD),
+    isIsotropic: true,
+    isConformal: true,
+    k,
+    myMin,
+    myMax,
   };
 }
 
@@ -104,17 +200,20 @@ export function getTheaterProjectionScale(
   linearScale: number;
   areaScale: number;
 } {
-  const b = customBounds ?? THEATER_GEO_BOUNDS[theater] ?? THEATER_GEO_BOUNDS.world;
-  const scaleX = 360 / (b.maxLon - b.minLon);
-  const scaleY = 138 / (b.maxLat - b.minLat);
+  const p = getTheaterProjectionParams(theater, customBounds);
+  const worldPxPerDegLon = MAP_WIDTH / 360;
+  const worldPxPerDegLat = MAP_HEIGHT / 138;
+  const scaleX = p.pxPerDegLon / worldPxPerDegLon;
+  const scaleY = p.pxPerDegLat / worldPxPerDegLat;
   const linearScale = Math.sqrt(scaleX * scaleY);
   const areaScale = scaleX * scaleY;
   return { scaleX, scaleY, linearScale, areaScale };
 }
 
 /**
- * Clean equirectangular war-table projection on 1200 x 600,
- * dynamically enlarged to fill the entire viewport for regional Theater Modes & Custom Continent Games.
+ * Clean war-table projection on 1200 x 600:
+ * - Full World: classic 2:1 equirectangular canvas
+ * - Regional & Custom Theaters: true conformal Web Mercator (0% local shape distortion!)
  */
 export function projectMapLonLat(
   lon: number,
@@ -122,10 +221,16 @@ export function projectMapLonLat(
   theater: TheaterId = 'world',
   customBounds?: TheaterGeoBounds
 ): [number, number] {
-  const b = customBounds ?? THEATER_GEO_BOUNDS[theater] ?? THEATER_GEO_BOUNDS.world;
-  const clampedLat = Math.max(-62, Math.min(84, lat));
-  const x = ((lon - b.minLon) / (b.maxLon - b.minLon)) * MAP_WIDTH;
-  const y = ((b.maxLat - clampedLat) / (b.maxLat - b.minLat)) * MAP_HEIGHT;
+  const p = getTheaterProjectionParams(theater, customBounds);
+  if (!p.isConformal) {
+    const clampedLat = Math.max(-62, Math.min(84, lat));
+    const x = p.offsetX + (lon - p.bounds.minLon) * p.pxPerDegLon;
+    const y = p.offsetY + (p.bounds.maxLat - clampedLat) * p.pxPerDegLat;
+    return [Number(x.toFixed(2)), Number(y.toFixed(2))];
+  }
+  const clampedLat = Math.max(-78, Math.min(82, lat));
+  const x = p.offsetX + (lon - p.bounds.minLon) * p.pxPerDegLon;
+  const y = p.offsetY + (p.myMax - latToMercY(clampedLat)) * p.k;
   return [Number(x.toFixed(2)), Number(y.toFixed(2))];
 }
 
@@ -135,9 +240,15 @@ export function unprojectMapXYToLonLat(
   theater: TheaterId = 'world',
   customBounds?: TheaterGeoBounds
 ): [number, number] {
-  const b = customBounds ?? THEATER_GEO_BOUNDS[theater] ?? THEATER_GEO_BOUNDS.world;
-  const lon = b.minLon + (x / MAP_WIDTH) * (b.maxLon - b.minLon);
-  const lat = b.maxLat - (y / MAP_HEIGHT) * (b.maxLat - b.minLat);
+  const p = getTheaterProjectionParams(theater, customBounds);
+  if (!p.isConformal) {
+    const lon = p.bounds.minLon + (x - p.offsetX) / p.pxPerDegLon;
+    const lat = p.bounds.maxLat - (y - p.offsetY) / p.pxPerDegLat;
+    return [lon, lat];
+  }
+  const lon = p.bounds.minLon + (x - p.offsetX) / p.pxPerDegLon;
+  const my = p.myMax - (y - p.offsetY) / p.k;
+  const lat = mercYToLat(my);
   return [lon, lat];
 }
 
@@ -1568,6 +1679,7 @@ function clusterTouchingRings(rings: Ring2D[], touchTol: number): Ring2D[][] {
         }
       }
     }
+    group.sort((a, b) => computeRingMetrics(b).area - computeRingMetrics(a).area);
     clusters.push(group);
   }
 
@@ -1966,9 +2078,207 @@ function makeHexRing(cx: number, cy: number, r: number): Ring2D {
   return pts;
 }
 
+/**
+ * Stage-2 HOI4 Sub-Tiling: organically partitions a single contiguous Real Region cluster
+ * into `subCount` (2 or 3) playable internal sub-tiles along its natural principal geographic axis.
+ * - Uses exact non-convex half-plane clipping + organic interior edge winding (0.00px gap, ZERO grids!).
+ * - Re-clusters via `clusterTouchingRings` so NO sub-tile ever combines water-separated landmasses.
+ */
+function subdivideRegionClusterIntoSubTiles(
+  clusterRings: Ring2D[],
+  subCount: number,
+  seedKey: string,
+  linearScale: number,
+  areaScale: number,
+  touchTol: number
+): Ring2D[][] {
+  if (subCount <= 1 || clusterRings.length === 0) return [clusterRings];
+
+  // Compute area-weighted centroid and vertex covariance to find true principal axis
+  let sumArea = 0;
+  let wCx = 0;
+  let wCy = 0;
+  for (const r of clusterRings) {
+    const m = computeRingMetrics(r);
+    sumArea += m.area;
+    wCx += m.cx * m.area;
+    wCy += m.cy * m.area;
+  }
+  if (sumArea < 0.8 * areaScale) return [clusterRings];
+  const cx = wCx / sumArea;
+  const cy = wCy / sumArea;
+
+  let sxx = 0;
+  let sxy = 0;
+  let syy = 0;
+  let ptCount = 0;
+  for (const r of clusterRings) {
+    for (const [x, y] of r) {
+      const dx = x - cx;
+      const dy = y - cy;
+      sxx += dx * dx;
+      sxy += dx * dy;
+      syy += dy * dy;
+      ptCount++;
+    }
+  }
+  if (ptCount < 3) return [clusterRings];
+
+  const principalAngle = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+  const h = hashStringDeterministic(seedKey);
+  const organicTilt = (((h & 0xff) / 255) - 0.5) * 0.34; // ±10° natural organic tilt (never grid-aligned)
+  const theta = principalAngle + organicTilt;
+  const ux = Math.cos(theta);
+  const uy = Math.sin(theta);
+  const vx = -uy;
+  const vy = ux;
+
+  let minU = Infinity;
+  let maxU = -Infinity;
+  let minV = Infinity;
+  let maxV = -Infinity;
+  for (const r of clusterRings) {
+    for (const [x, y] of r) {
+      const dx = x - cx;
+      const dy = y - cy;
+      const pu = dx * ux + dy * uy;
+      const pv = dx * vx + dy * vy;
+      if (pu < minU) minU = pu;
+      if (pu > maxU) maxU = pu;
+      if (pv < minV) minV = pv;
+      if (pv > maxV) maxV = pv;
+    }
+  }
+
+  const spanU = Math.max(0.5, maxU - minU);
+  const spanV = Math.max(0.5, maxV - minV);
+  const subSeeds: Point2D[] = [];
+
+  if (subCount === 2) {
+    const offU = spanU * 0.24;
+    const offV = (((h >>> 8) & 0xff) / 255 - 0.5) * spanV * 0.14;
+    subSeeds.push(
+      [cx - ux * offU + vx * offV, cy - uy * offU + vy * offV],
+      [cx + ux * offU - vx * offV, cy + uy * offU - vy * offV]
+    );
+  } else if (subCount === 3) {
+    const aspect = spanU / Math.max(0.1, spanV);
+    if (aspect >= 1.55) {
+      // Elongated region: 3 staggered interlocking sub-tiles along its real geographic spine
+      const shifts: [number, number][] = [
+        [-0.29 * spanU, 0.08 * spanV],
+        [0.0, -0.10 * spanV],
+        [0.29 * spanU, 0.08 * spanV],
+      ];
+      for (const [du, dv] of shifts) {
+        subSeeds.push([cx + ux * du + vx * dv, cy + uy * du + vy * dv]);
+      }
+    } else {
+      // Broad region: deterministically rotated natural 3-way Voronoi triangle
+      const baseAng = (((h >>> 8) & 0xff) / 255) * Math.PI * 2;
+      const rU = spanU * 0.23;
+      const rV = spanV * 0.23;
+      for (let k = 0; k < 3; k++) {
+        const a = baseAng + (k * Math.PI * 2) / 3;
+        const du = Math.cos(a) * rU;
+        const dv = Math.sin(a) * rV;
+        subSeeds.push([cx + ux * du + vx * dv, cy + uy * du + vy * dv]);
+      }
+    }
+  } else if (subCount === 4) {
+    const aspect = spanU / Math.max(0.1, spanV);
+    if (aspect >= 1.6) {
+      // Elongated region: 4 organically staggered interlocking spine tiles (never a straight grid!)
+      const shifts: [number, number][] = [
+        [-0.35 * spanU, 0.10 * spanV],
+        [-0.12 * spanU, -0.12 * spanV],
+        [0.12 * spanU, 0.11 * spanV],
+        [0.35 * spanU, -0.09 * spanV],
+      ];
+      for (const [du, dv] of shifts) {
+        subSeeds.push([cx + ux * du + vx * dv, cy + uy * du + vy * dv]);
+      }
+    } else {
+      // Broad region: central district + 3 rotated surrounding organic Voronoi sectors
+      const baseAng = (((h >>> 8) & 0xff) / 255) * Math.PI * 2;
+      const cOffU = (((h >>> 16) & 0xff) / 255 - 0.5) * spanU * 0.08;
+      const cOffV = (((h >>> 24) & 0xff) / 255 - 0.5) * spanV * 0.08;
+      subSeeds.push([cx + ux * cOffU + vx * cOffV, cy + uy * cOffU + vy * cOffV]);
+      const rU = spanU * 0.29;
+      const rV = spanV * 0.29;
+      for (let k = 0; k < 3; k++) {
+        const a = baseAng + (k * Math.PI * 2) / 3;
+        subSeeds.push([
+          cx + ux * (Math.cos(a) * rU) + vx * (Math.sin(a) * rV),
+          cy + uy * (Math.cos(a) * rU) + vy * (Math.sin(a) * rV),
+        ]);
+      }
+    }
+  } else {
+    // 5+ sub-tiles: organic core + rotated 4-node irregular ring (never a grid!)
+    const outerCount = Math.max(4, Math.min(5, subCount - 1));
+    const baseAng = (((h >>> 8) & 0xff) / 255) * Math.PI * 2;
+    subSeeds.push([cx + ux * spanU * 0.03, cy + uy * spanU * 0.03]);
+    for (let k = 0; k < outerCount; k++) {
+      const jitter = ((((h >>> (k * 4)) & 0xf) / 15) - 0.5) * 0.32;
+      const a = baseAng + (k * Math.PI * 2) / outerCount + jitter;
+      const radFactor = 0.28 + ((((h >>> (k * 3 + 1)) & 0x7) / 7) - 0.5) * 0.08;
+      const du = Math.cos(a) * spanU * radFactor;
+      const dv = Math.sin(a) * spanV * radFactor;
+      subSeeds.push([cx + ux * du + vx * dv, cy + uy * du + vy * dv]);
+    }
+  }
+
+  const rawCells: Ring2D[][] = subSeeds.map(() => []);
+  const minPolyArea = 0.14 * areaScale;
+
+  for (const ring of clusterRings) {
+    for (let i = 0; i < subSeeds.length; i++) {
+      let polys: Ring2D[] = [ring];
+      for (let j = 0; j < subSeeds.length; j++) {
+        if (i === j || polys.length === 0) continue;
+        const nextPolys: Ring2D[] = [];
+        for (const poly of polys) {
+          const clipped = clipRingByHalfPlaneMulti(poly, subSeeds[i], subSeeds[j]);
+          for (const c of clipped) {
+            if (c.length >= 3) nextPolys.push(c);
+          }
+        }
+        polys = nextPolys;
+      }
+      for (const poly of polys) {
+        if (computeRingMetrics(poly).area > minPolyArea) {
+          rawCells[i].push(poly);
+        }
+      }
+    }
+  }
+
+  const nonEmptyCells = rawCells.filter((c) => c.length > 0);
+  if (nonEmptyCells.length < 2) return [clusterRings];
+
+  // Apply subtle organic winding strictly on the newly created interior shared sub-tile borders
+  const organicCells = organicizeSharedInteriorEdges(nonEmptyCells, linearScale);
+
+  // Enforce strict contiguity: never allow a concave cut to merge two water-separated pieces in 1 sub-tile
+  const finalSubTiles: Ring2D[][] = [];
+  for (const cell of organicCells) {
+    const subClusters = clusterTouchingRings(cell, touchTol);
+    for (const sc of subClusters) {
+      const scArea = sc.reduce((acc, r) => acc + computeRingMetrics(r).area, 0);
+      if (scArea > minPolyArea) {
+        finalSubTiles.push(sc);
+      }
+    }
+  }
+
+  return finalSubTiles.length >= 2 ? finalSubTiles : [clusterRings];
+}
+
 export interface EraWorldMapData {
   provinces: Record<string, ProvinceTile>;
   nationOutlinePaths: Record<string, string>; // era sovereign slug -> merged crisp exterior SVG path
+  regionOutlinePaths: Record<string, string>; // real regionId -> merged crisp exterior SVG path around all its sub-tiles
   nationCenters: Record<string, [number, number]>;
   backgroundLandPath: string; // non-theater landmass silhouettes for regional theater modes
 }
@@ -1985,6 +2295,14 @@ export function getCachedEraOutlinePaths(
   cacheKeySuffix?: string
 ): Record<string, string> | null {
   return ERA_MAP_CACHE[mapCacheKey(era, theater, cacheKeySuffix)]?.nationOutlinePaths ?? null;
+}
+
+export function getCachedEraRegionOutlinePaths(
+  era: EraId,
+  theater: TheaterId = 'world',
+  cacheKeySuffix?: string
+): Record<string, string> | null {
+  return ERA_MAP_CACHE[mapCacheKey(era, theater, cacheKeySuffix)]?.regionOutlinePaths ?? null;
 }
 
 export function getCachedTheaterBackgroundPath(
@@ -2079,37 +2397,40 @@ export function rebalanceNationProvinceValues(
       continue;
     }
 
-    // Mega-empires (n > 85, e.g. Impero Romano / Mongolo / World Conquest): distribute in 0.1% tenths so sum === 100.0%
+    // Mega-empires (n > 85, e.g. Impero Romano / Mongolo / Russia / Canada): distribute in exact 0.25% quarters
+    // (binary-exact in IEEE-754 so floating-point sum ALWAYS === 100 with zero 1e-13 drift!)
     if (n > 85) {
-      const capTenths = Math.min(140, Math.max(50, Math.round(1000 / n + 60)));
+      const unitScale = n > 650 ? 16 : n > 300 ? 8 : 4; // binary-exact quarters/eighths/sixteenths
+      const totalUnits = 100 * unitScale;
+      const capUnits = Math.min(14 * unitScale, Math.max(5 * unitScale, Math.round(totalUnits / n + 6 * unitScale)));
       const rest = ordered.slice(1);
-      const remainingTenths = 1000 - capTenths;
+      const remainingUnits = totalUnits - capUnits;
       const restVpSum = rest.reduce((acc, p) => acc + Math.max(1, p.victoryPoints), 0);
-      const restTenths: number[] = [];
+      const restUnits: number[] = [];
       let allocated = 0;
       for (let i = 0; i < rest.length; i++) {
         const weight = Math.max(1, rest[i].victoryPoints);
-        const raw = Math.max(1, Math.round((weight / Math.max(1, restVpSum)) * remainingTenths));
-        restTenths.push(raw);
+        const raw = Math.max(1, Math.round((weight / Math.max(1, restVpSum)) * remainingUnits));
+        restUnits.push(raw);
         allocated += raw;
       }
-      let diff = remainingTenths - allocated;
+      let diff = remainingUnits - allocated;
       let cursor = 0;
-      while (diff !== 0 && restTenths.length > 0) {
-        const idx = cursor % restTenths.length;
+      while (diff !== 0 && restUnits.length > 0) {
+        const idx = cursor % restUnits.length;
         if (diff > 0) {
-          restTenths[idx] += 1;
+          restUnits[idx] += 1;
           diff -= 1;
-        } else if (restTenths[idx] > 1) {
-          restTenths[idx] -= 1;
+        } else if (restUnits[idx] > 1) {
+          restUnits[idx] -= 1;
           diff += 1;
         }
         cursor++;
-        if (cursor > restTenths.length * 10) break;
+        if (cursor > restUnits.length * 10) break;
       }
-      ordered[0].territoryValuePct = Number((capTenths / 10).toFixed(1));
+      ordered[0].territoryValuePct = capUnits / unitScale;
       for (let i = 0; i < rest.length; i++) {
-        rest[i].territoryValuePct = Number((restTenths[i] / 10).toFixed(1));
+        rest[i].territoryValuePct = restUnits[i] / unitScale;
       }
       continue;
     }
@@ -2194,6 +2515,13 @@ export function getEraWorldMapData(
     Boolean(customContinents?.includes('nord_america'));
   const hasOceania =
     isFullWorld || Boolean(customContinents?.includes('oceania'));
+  const hasFullAfrica =
+    isFullWorld ||
+    theater === 'africa' ||
+    Boolean(customContinents?.includes('africa'));
+  const isEurasiaMedNorthAfricaOnly =
+    !hasFullAfrica &&
+    (theater === 'europa_eurasia' || Boolean(customContinents?.includes('europa_eurasia')));
 
   // 1. Group TopoJSON geometries by era sovereign slug (and collect out-of-theater landmasses for context)
   const geomsBySovereign = new Map<string, (Polygon | MultiPolygon)[]>();
@@ -2306,6 +2634,20 @@ export function getEraWorldMapData(
       continue;
     }
 
+    // In Europa & Eurasia (without full Africa continent), keep ONLY the Mediterranean North African
+    // shores (Marocco, Algeria, Tunisia, Libia, Egitto) for colonial African polities so Sub-Saharan
+    // Africa, Sudan, Eritrea, Somalia, and Madagascar stay cleanly out-of-theater!
+    if (
+      isEurasiaMedNorthAfricaOnly &&
+      (sovereignSlug === 'africa-francese' ||
+        sovereignSlug === 'egitto-britannico' ||
+        sovereignSlug === 'africa-italiana') &&
+      !MEDITERRANEAN_NORTH_AFRICA_SLUGS.has(modernSlug)
+    ) {
+      outOfTheaterGeoms.push(geom);
+      continue;
+    }
+
     const bucket = geomsBySovereign.get(sovereignSlug) ?? [];
     bucket.push(geom);
     geomsBySovereign.set(sovereignSlug, bucket);
@@ -2379,6 +2721,16 @@ export function getEraWorldMapData(
   }
 
   const nationOutlinePaths: Record<string, string> = {};
+  const regionOutlinePaths: Record<string, string> = {};
+  const regionRingsCollector = new Map<string, Ring2D[]>();
+  const recordRegionRings = (regionId: string, ringsToAdd: Ring2D[]) => {
+    const existing = regionRingsCollector.get(regionId);
+    if (existing) {
+      for (const r of ringsToAdd) existing.push(r);
+    } else {
+      regionRingsCollector.set(regionId, [...ringsToAdd]);
+    }
+  };
   const nationCenters: Record<string, [number, number]> = {};
   const provinces: Record<string, ProvinceTile> = {};
   // Keep lightweight boundary boxes + sample points for fast cross-border neighbor detection
@@ -2476,67 +2828,153 @@ export function getEraWorldMapData(
         .sort((a, b) => b.m.area - a.m.area);
       nationCenters[slug] = [capSorted[0].m.cx, capSorted[0].m.cy];
 
+      const usedNationCities = new Set<string>();
       for (let i = 0; i < chinaFactionCells.length; i++) {
         const entry = chinaFactionCells[i];
         // Never combine water-separated islands (e.g. Hainan Island) into a mainland tile
         const clusters = clusterTouchingRings(entry.rings, LAND_TOUCH_TOL);
         for (let cIdx = 0; cIdx < clusters.length; cIdx++) {
           const clusterRings = clusters[cIdx];
-          const sorted = clusterRings
+          const sortedCluster = clusterRings
             .map((r) => ({ r, m: computeRingMetrics(r) }))
             .sort((a, b) => b.m.area - a.m.area);
-          const largest = sorted[0].m;
+          const largestCluster = sortedCluster[0].m;
+          const clusterNormArea =
+            sortedCluster.reduce((acc, x) => acc + x.m.area, 0) / Math.max(0.5, areaScale);
           const isPrimary = cIdx === 0;
           let provName = entry.seed.name;
           let provTerrain = entry.seed.terrain;
-          if (isPrimary) {
-            usedProvNames.add(provName);
-          } else {
-            const [lon, lat] = unprojectMapXYToLonLat(largest.cx, largest.cy, theater, customBounds);
+          if (!isPrimary) {
+            const [lon, lat] = unprojectMapXYToLonLat(largestCluster.cx, largestCluster.cy, theater, customBounds);
             const resolved = resolveSeparatedLandmassName(entry.seed.name, lon, lat, usedProvNames, cIdx);
             provName = resolved.name;
             if (resolved.terrain) provTerrain = resolved.terrain;
           }
 
-          const provId = isPrimary ? `prov_${slug}_${i}` : `prov_${slug}_${i}_p${cIdx}`;
-          provinces[provId] = {
-            id: provId,
-            name: provName,
-            ownerSlug: slug,
-            controllerSlug: slug,
-            originalSlug: slug,
-            center: [largest.cx, largest.cy],
-            svgPath: ringsToPath(clusterRings),
-            terrain: provTerrain,
-            victoryPoints: isPrimary ? entry.seed.vp : Math.max(2, Math.round(entry.seed.vp * 0.45)),
-            territoryValuePct: 100,
+          const chinaMeta = buildRegionAndCitiesForSeed({
+            slug,
+            seedIndex: i,
+            seedName: provName,
+            countryCapital: state.capital || state.name,
+            countryName: state.name,
+            rawVp: isPrimary ? entry.seed.vp : Math.max(2, Math.round(entry.seed.vp * 0.45)),
             isCapital: isPrimary && Boolean(entry.seed.isCapital),
-            neighbors: [],
-          };
+          });
 
-          let minX = Infinity;
-          let maxX = -Infinity;
-          let minY = Infinity;
-          let maxY = -Infinity;
-          const pts: Point2D[] = [];
-          for (const { r, m } of sorted) {
-            if (m.minX < minX) minX = m.minX;
-            if (m.maxX > maxX) maxX = m.maxX;
-            if (m.minY < minY) minY = m.minY;
-            if (m.maxY > maxY) maxY = m.maxY;
-            const step = Math.max(1, Math.floor(r.length / 26));
-            for (let k = 0; k < r.length; k += step) {
-              pts.push(r[k]);
+          const regionName = isPrimary ? chinaMeta.regionName : provName.split(' (')[0];
+          const regionId = isPrimary
+            ? chinaMeta.regionId
+            : `reg_${slug}_${slugifyRegionKey(regionName) || `${i}_isl${cIdx}`}`;
+          recordRegionRings(regionId, clusterRings);
+
+          // Stage-2: Subdivide each Chinese real province into 2-5 organic internal divisions!
+          const desiredSubTiles =
+            !isPrimary && clusterNormArea < 8
+              ? 1
+              : clusterNormArea >= 240
+                ? 5
+                : clusterNormArea >= 65
+                  ? 4
+                  : clusterNormArea >= 6
+                    ? 3
+                    : clusterNormArea >= 0.7
+                      ? 2
+                      : 1;
+          const subTileRingSets =
+            desiredSubTiles > 1
+              ? subdivideRegionClusterIntoSubTiles(
+                  clusterRings,
+                  desiredSubTiles,
+                  `${slug}:${regionId}:${cIdx}`,
+                  linearScale,
+                  areaScale,
+                  LAND_TOUCH_TOL
+                )
+              : [clusterRings];
+
+          // Pick sub-tile closest to seed point for the capital
+          let capitalSubIdx = -1;
+          if (isPrimary && Boolean(entry.seed.isCapital)) {
+            let bestD = Infinity;
+            capitalSubIdx = 0;
+            for (let sIdx = 0; sIdx < subTileRingSets.length; sIdx++) {
+              const m0 = computeRingMetrics(subTileRingSets[sIdx][0]);
+              const d = (m0.cx - entry.pt[0]) ** 2 + (m0.cy - entry.pt[1]) ** 2;
+              if (d < bestD) {
+                bestD = d;
+                capitalSubIdx = sIdx;
+              }
             }
           }
-          provSpatial.push({ id: provId, ownerSlug: slug, minX, maxX, minY, maxY, pts });
+
+          const distributed = distributeRegionCitiesAcrossSubTiles({
+            slug,
+            regionName,
+            parentSeedName: provName,
+            parentCities: chinaMeta.cities,
+            subCount: subTileRingSets.length,
+            capitalSubIdx,
+            seedIndex: i,
+            usedCityNames: usedNationCities,
+          });
+
+          for (let sIdx = 0; sIdx < subTileRingSets.length; sIdx++) {
+            const subRings = subTileRingSets[sIdx];
+            const sorted = subRings
+              .map((r) => ({ r, m: computeRingMetrics(r) }))
+              .sort((a, b) => b.m.area - a.m.area);
+            const largest = sorted[0].m;
+            const subMeta = distributed[sIdx];
+            let subName = subMeta.tileName;
+            if (usedProvNames.has(subName)) {
+              subName = `${subName} (${sIdx + 1})`;
+            }
+            usedProvNames.add(subName);
+
+            const baseId = isPrimary ? `prov_${slug}_${i}` : `prov_${slug}_${i}_p${cIdx}`;
+            const provId = subTileRingSets.length > 1 ? `${baseId}_t${sIdx}` : baseId;
+            provinces[provId] = {
+              id: provId,
+              name: subName,
+              regionId,
+              regionName,
+              cities: subMeta.cities,
+              ownerSlug: slug,
+              controllerSlug: slug,
+              originalSlug: slug,
+              center: [largest.cx, largest.cy],
+              svgPath: ringsToPath(subRings),
+              terrain: provTerrain,
+              victoryPoints: subMeta.victoryPoints,
+              territoryValuePct: 100,
+              isCapital: subMeta.isCapital,
+              neighbors: [],
+            };
+
+            let minX = Infinity;
+            let maxX = -Infinity;
+            let minY = Infinity;
+            let maxY = -Infinity;
+            const pts: Point2D[] = [];
+            for (const { r, m } of sorted) {
+              if (m.minX < minX) minX = m.minX;
+              if (m.maxX > maxX) maxX = m.maxX;
+              if (m.minY < minY) minY = m.minY;
+              if (m.maxY > maxY) maxY = m.maxY;
+              const step = Math.max(1, Math.floor(r.length / 26));
+              for (let k = 0; k < r.length; k += step) {
+                pts.push(r[k]);
+              }
+            }
+            provSpatial.push({ id: provId, ownerSlug: slug, minX, maxX, minY, maxY, pts });
+          }
         }
       }
 
       const nationProvs = Object.values(provinces).filter((p) => p.ownerSlug === slug);
       if (!nationProvs.some((p) => p.isCapital) && nationProvs.length > 0) {
         nationProvs[0].isCapital = true;
-        nationProvs[0].victoryPoints = Math.max(8, nationProvs[0].victoryPoints);
+        nationProvs[0].victoryPoints = Math.max(18, nationProvs[0].victoryPoints);
       }
       continue;
     }
@@ -2559,7 +2997,9 @@ export function getEraWorldMapData(
     }
 
     // Fallback for microstates absent from 110m (e.g. Andorra, Malta, Singapore, Monaco, San Marino, Vaticano)
+    let isMicrostateFallback = false;
     if (rings.length === 0) {
+      isMicrostateFallback = true;
       const [lon, lat] = getNationLonLat(slug, state.region);
       const [cx, cy] = projectMapLonLat(lon, lat, theater, customBounds);
       const microRadius = 1.45 * Math.min(2.6, Math.max(1, linearScale * 0.72));
@@ -2574,6 +3014,7 @@ export function getEraWorldMapData(
         : ringsToPath(rings);
 
     // Choose nation label anchor on its largest ring (or metropolitan capital for colonial empires)
+    const curatedRegionSubtiles = CURATED_REGION_SUBTILES_BY_SLUG[slug] ?? null;
     const curatedBase = CURATED_SEEDS_BY_SLUG[slug] ?? [];
     const empireExtras = HISTORICAL_EMPIRE_EXTRA_SEEDS[era]?.[slug] ?? [];
     const allCurated = [...curatedBase, ...empireExtras];
@@ -2582,56 +3023,148 @@ export function getEraWorldMapData(
     ringMetrics.sort((a, b) => b.m.area - a.m.area);
     const mainMetric = ringMetrics[0].m;
 
-    if (allCurated.length > 0) {
+    if (curatedRegionSubtiles && curatedRegionSubtiles.length > 0) {
+      const capSeed = curatedRegionSubtiles.find((s) => s.isCapital) ?? curatedRegionSubtiles[0];
+      nationCenters[slug] = projectMapLonLat(capSeed.lon, capSeed.lat, theater, customBounds);
+    } else if (allCurated.length > 0) {
       const capSeed = allCurated.find((s) => s.isCapital) ?? allCurated[0];
       nationCenters[slug] = projectMapLonLat(capSeed.lon, capSeed.lat, theater, customBounds);
     } else {
       nationCenters[slug] = [mainMetric.cx, mainMetric.cy];
     }
 
-    // Build Voronoi seeds for this nation's provinces ("appezzamenti di terreno")
+    // Build Voronoi seeds for this nation's Real Administrative/Geographic Regions
     let seeds: {
       name: string;
+      regionId: string;
+      regionName: string;
+      cities: TileCity[];
       pt: Point2D;
       terrain: TerrainType;
       vp: number;
       isCapital: boolean;
     }[] = [];
 
-    if (allCurated.length > 0) {
-      seeds = allCurated.map((s) => ({
-        name: s.name,
-        pt: projectMapLonLat(s.lon, s.lat, theater, customBounds),
-        terrain: s.terrain,
-        vp: s.vp,
-        isCapital: Boolean(s.isCapital),
-      }));
+    if (curatedRegionSubtiles && curatedRegionSubtiles.length > 0) {
+      seeds = curatedRegionSubtiles.map((s, idx) => {
+        const vpSum = s.cities.reduce((acc, c) => acc + c.vp, 0);
+        return {
+          name: s.name,
+          regionId: `reg_${slug}_${slugifyRegionKey(s.regionName) || idx}`,
+          regionName: s.regionName,
+          cities: s.cities.map((c) => ({ ...c })),
+          pt: projectMapLonLat(s.lon, s.lat, theater, customBounds),
+          terrain: s.terrain,
+          vp: vpSum,
+          isCapital: Boolean(s.isCapital),
+        };
+      });
+      // Append historical empire colonial/overseas extras if active for this era
+      empireExtras.forEach((s, extraIdx) => {
+        const meta = buildRegionAndCitiesForSeed({
+          slug,
+          seedIndex: seeds.length + extraIdx,
+          seedName: s.name,
+          countryCapital: state.capital || state.name,
+          countryName: state.name,
+          rawVp: s.vp,
+          isCapital: Boolean(s.isCapital),
+        });
+        seeds.push({
+          name: s.name,
+          regionId: meta.regionId,
+          regionName: meta.regionName,
+          cities: meta.cities,
+          pt: projectMapLonLat(s.lon, s.lat, theater, customBounds),
+          terrain: s.terrain,
+          vp: meta.victoryPoints,
+          isCapital: Boolean(s.isCapital),
+        });
+      });
+    } else if (allCurated.length > 0) {
+      seeds = allCurated.map((s, idx) => {
+        const meta = buildRegionAndCitiesForSeed({
+          slug,
+          seedIndex: idx,
+          seedName: s.name,
+          countryCapital: state.capital || state.name,
+          countryName: state.name,
+          rawVp: s.vp,
+          isCapital: Boolean(s.isCapital),
+        });
+        return {
+          name: s.name,
+          regionId: meta.regionId,
+          regionName: meta.regionName,
+          cities: meta.cities,
+          pt: projectMapLonLat(s.lon, s.lat, theater, customBounds),
+          terrain: s.terrain,
+          vp: meta.victoryPoints,
+          isCapital: Boolean(s.isCapital),
+        };
+      });
     } else {
-      // Organic non-grid geographical subdivision proportional to real area (ZERO rectangular grids!)
+      // Organic non-grid geographical subdivision using authentic real region names (ZERO grids, ZERO compass names!)
       const rawTotalArea = ringMetrics.reduce((acc, rm) => acc + rm.m.area, 0);
       const totalArea = (rawTotalArea / Math.max(0.5, areaScale)) * regionalDetailBoost;
       const [lon, lat] = getNationLonLat(slug, state.region);
       const baseTerrain = defaultTerrainForCoords(lon, lat);
+      const realRegionPool = REAL_FALLBACK_REGIONS_BY_SLUG[slug];
 
-      if (totalArea < 12) {
-        // True microstate -> 1 crisp province
+      if (isMicrostateFallback || totalArea < 5.5) {
+        // True microstate -> 1 crisp capital tile with real name
+        const capName = state.capital || state.name;
+        const regName = realRegionPool?.[0] || state.name;
         seeds = [
           {
-            name: `${state.capital || state.name}`,
+            name: capName,
+            regionId: `reg_${slug}_${slugifyRegionKey(regName) || 'capitale'}`,
+            regionName: regName,
+            cities: [{ name: capName, isCapital: true, vp: 18 }],
             pt: [mainMetric.cx, mainMetric.cy],
             terrain: baseTerrain,
-            vp: 6,
+            vp: 18,
             isCapital: true,
           },
         ];
       } else {
-        const targetCount =
-          totalArea < 38 ? 2 : totalArea < 95 ? 4 : totalArea < 240 ? 6 : 8;
-        seeds = generateOrganicInteriorSeeds(slug, state, mainMetric, targetCount, baseTerrain);
+        // Stage 1 creates the nation's real Regions (2 to 5); Stage 2 then subdivides EVERY Region into 2+ internal tiles!
+        const targetRegionCount =
+          totalArea < 24 ? 2 : totalArea < 70 ? 3 : totalArea < 165 ? 4 : Math.min(6, realRegionPool?.length ?? 5);
+        const organicSeeds = generateOrganicInteriorSeeds(slug, state, mainMetric, targetRegionCount, baseTerrain);
+
+        seeds = organicSeeds.map((s, idx) => {
+          const authenticRegName =
+            realRegionPool && realRegionPool.length > 0
+              ? realRegionPool[idx % realRegionPool.length]
+              : idx === 0
+                ? state.capital || state.name
+                : s.name;
+          const meta = buildRegionAndCitiesForSeed({
+            slug,
+            seedIndex: idx,
+            seedName: authenticRegName,
+            countryCapital: state.capital || state.name,
+            countryName: state.name,
+            rawVp: s.vp,
+            isCapital: s.isCapital,
+            forcedRegionName: authenticRegName,
+          });
+          return {
+            name: meta.cities[0]?.name || authenticRegName,
+            regionId: meta.regionId,
+            regionName: meta.regionName,
+            cities: meta.cities,
+            pt: s.pt,
+            terrain: s.terrain,
+            vp: meta.victoryPoints,
+            isCapital: s.isCapital,
+          };
+        });
       }
     }
 
-    // Clip every polygon ring of this nation against the exact non-convex Voronoi half-planes of its seeds
+    // Clip every polygon ring of this nation against the exact non-convex Voronoi half-planes of its region seeds
     const clippedBySeed: Ring2D[][] = seeds.map(() => []);
 
     for (const { ring, m } of ringMetrics) {
@@ -2679,11 +3212,21 @@ export function getEraWorldMapData(
       }
     }
 
-    // Apply subtle organic natural winding to shared interior edges (0.00px gap, untouched coastlines)
+    // Apply subtle organic natural winding to shared interior region edges (0.00px gap, untouched coastlines)
     const organicBySeed =
       seeds.length > 1 ? organicizeSharedInteriorEdges(clippedBySeed, linearScale) : clippedBySeed;
 
-    // Materialize strictly contiguous single-landmass ProvinceTiles (NEVER merge water-separated pieces!)
+    // Count how many Stage-1 seeds with geometry share each regionId (e.g. Lombardia/Baviera/Andalusia/Sicilia already have 2!)
+    const activeSeedCountByRegionId = new Map<string, number>();
+    for (let i = 0; i < seeds.length; i++) {
+      if (organicBySeed[i].length > 0) {
+        const rid = seeds[i].regionId;
+        activeSeedCountByRegionId.set(rid, (activeSeedCountByRegionId.get(rid) ?? 0) + 1);
+      }
+    }
+
+    // Stage 2: Materialize strictly contiguous single-landmass sub-tiles INSIDE EVERY real region!
+    const usedNationCities = new Set<string>();
     let createdCount = 0;
     for (let i = 0; i < seeds.length; i++) {
       const seedRings = organicBySeed[i];
@@ -2692,61 +3235,151 @@ export function getEraWorldMapData(
       const clusters = clusterTouchingRings(seedRings, LAND_TOUCH_TOL);
       for (let cIdx = 0; cIdx < clusters.length; cIdx++) {
         const clusterRings = clusters[cIdx];
-        const sorted = clusterRings
+        const sortedCluster = clusterRings
           .map((r) => ({ r, m: computeRingMetrics(r) }))
           .sort((a, b) => b.m.area - a.m.area);
-        const largest = sorted[0].m;
+        const largestCluster = sortedCluster[0].m;
+        const clusterNormArea =
+          sortedCluster.reduce((acc, x) => acc + x.m.area, 0) / Math.max(0.5, areaScale);
         const isPrimary = cIdx === 0;
 
         let provName = seeds[i].name;
         let provTerrain = seeds[i].terrain;
-        if (isPrimary) {
-          if (usedProvNames.has(provName)) {
-            provName = `${provName} (${i + 1})`;
-          }
-          usedProvNames.add(provName);
-        } else {
-          const [lon, lat] = unprojectMapXYToLonLat(largest.cx, largest.cy, theater, customBounds);
+        if (!isPrimary) {
+          const [lon, lat] = unprojectMapXYToLonLat(largestCluster.cx, largestCluster.cy, theater, customBounds);
           const resolved = resolveSeparatedLandmassName(seeds[i].name, lon, lat, usedProvNames, cIdx);
           provName = resolved.name;
           if (resolved.terrain) provTerrain = resolved.terrain;
         }
 
-        const provId = isPrimary ? `prov_${slug}_${i}` : `prov_${slug}_${i}_p${cIdx}`;
-        const tile: ProvinceTile = {
-          id: provId,
-          name: provName,
-          ownerSlug: slug,
-          controllerSlug: slug,
-          originalSlug: slug,
-          center: [largest.cx, largest.cy],
-          svgPath: ringsToPath(clusterRings),
-          terrain: provTerrain,
-          victoryPoints: isPrimary ? seeds[i].vp : Math.max(2, Math.round(seeds[i].vp * 0.45)),
-          territoryValuePct: 100,
-          isCapital: isPrimary && seeds[i].isCapital,
-          neighbors: [],
-        };
-        provinces[provId] = tile;
-        createdCount++;
+        const regionName = isPrimary ? seeds[i].regionName : provName.split(' (')[0];
+        const regionId = isPrimary
+          ? seeds[i].regionId
+          : `reg_${slug}_${slugifyRegionKey(regionName) || `${i}_isl${cIdx}`}`;
+        recordRegionRings(regionId, clusterRings);
 
-        // Collect boundary sample points across rings for accurate neighbor detection
-        let minX = Infinity;
-        let maxX = -Infinity;
-        let minY = Infinity;
-        let maxY = -Infinity;
-        const pts: Point2D[] = [];
-        for (const { r, m } of sorted) {
-          if (m.minX < minX) minX = m.minX;
-          if (m.maxX > maxX) maxX = m.maxX;
-          if (m.minY < minY) minY = m.minY;
-          if (m.maxY > maxY) maxY = m.maxY;
-          const step = Math.max(1, Math.floor(r.length / 26));
-          for (let k = 0; k < r.length; k += step) {
-            pts.push(r[k]);
+        const existingSiblings = isPrimary ? activeSeedCountByRegionId.get(regionId) ?? 1 : 1;
+
+        // Deeper HOI4 sub-tiling: every real region splits into 2–5 finer organic internal divisions!
+        // Even regions with 2 curated Stage-1 seeds (e.g. Lombardia, Baviera, Andalusia) split further into 4+ tiles!
+        let desiredSubTiles = 1;
+        if (!isMicrostateFallback) {
+          if (existingSiblings <= 1) {
+            if (!isPrimary) {
+              if (clusterNormArea >= 45) desiredSubTiles = 3;
+              else if (clusterNormArea >= 10) desiredSubTiles = 2;
+              else desiredSubTiles = 1;
+            } else if (clusterNormArea >= 260) {
+              desiredSubTiles = 5;
+            } else if (clusterNormArea >= 70) {
+              desiredSubTiles = 4;
+            } else if (clusterNormArea >= 6) {
+              desiredSubTiles = 3;
+            } else if (clusterNormArea >= 0.65) {
+              desiredSubTiles = 2;
+            }
+          } else {
+            if (clusterNormArea >= 140) desiredSubTiles = 3;
+            else if (clusterNormArea >= 1.1) desiredSubTiles = 2;
           }
         }
-        provSpatial.push({ id: provId, ownerSlug: slug, minX, maxX, minY, maxY, pts });
+
+        const subTileRingSets =
+          desiredSubTiles > 1
+            ? subdivideRegionClusterIntoSubTiles(
+                clusterRings,
+                desiredSubTiles,
+                `${slug}:${regionId}:${i}:${cIdx}`,
+                linearScale,
+                areaScale,
+                LAND_TOUCH_TOL
+              )
+            : [clusterRings];
+
+        // If this cluster holds the capital, assign `isCapital: true` strictly to the single sub-tile closest to the capital seed!
+        let capitalSubIdx = -1;
+        if (isPrimary && seeds[i].isCapital) {
+          let bestD = Infinity;
+          capitalSubIdx = 0;
+          for (let sIdx = 0; sIdx < subTileRingSets.length; sIdx++) {
+            const m0 = computeRingMetrics(subTileRingSets[sIdx][0]);
+            const d = (m0.cx - seeds[i].pt[0]) ** 2 + (m0.cy - seeds[i].pt[1]) ** 2;
+            if (d < bestD) {
+              bestD = d;
+              capitalSubIdx = sIdx;
+            }
+          }
+        }
+
+        const baseCities: TileCity[] = isPrimary
+          ? seeds[i].cities.map((c) => ({ ...c }))
+          : [{ name: provName.split(' (')[0], vp: Math.max(2, Math.round(seeds[i].vp * 0.35)) }];
+
+        const distributed = distributeRegionCitiesAcrossSubTiles({
+          slug,
+          regionName,
+          parentSeedName: provName,
+          parentCities: baseCities,
+          subCount: subTileRingSets.length,
+          capitalSubIdx,
+          seedIndex: i,
+          usedCityNames: usedNationCities,
+        });
+
+        for (let sIdx = 0; sIdx < subTileRingSets.length; sIdx++) {
+          const subRings = subTileRingSets[sIdx];
+          const sorted = subRings
+            .map((r) => ({ r, m: computeRingMetrics(r) }))
+            .sort((a, b) => b.m.area - a.m.area);
+          const largest = sorted[0].m;
+          const subMeta = distributed[sIdx];
+
+          let subName = subMeta.tileName;
+          if (usedProvNames.has(subName)) {
+            subName = `${subName} (${i + 1}${subTileRingSets.length > 1 ? `.${sIdx + 1}` : ''})`;
+          }
+          usedProvNames.add(subName);
+
+          const baseId = isPrimary ? `prov_${slug}_${i}` : `prov_${slug}_${i}_p${cIdx}`;
+          const provId = subTileRingSets.length > 1 ? `${baseId}_t${sIdx}` : baseId;
+          const tile: ProvinceTile = {
+            id: provId,
+            name: subName,
+            regionId,
+            regionName,
+            cities: subMeta.cities,
+            ownerSlug: slug,
+            controllerSlug: slug,
+            originalSlug: slug,
+            center: [largest.cx, largest.cy],
+            svgPath: ringsToPath(subRings),
+            terrain: provTerrain,
+            victoryPoints: subMeta.victoryPoints,
+            territoryValuePct: 100,
+            isCapital: subMeta.isCapital,
+            neighbors: [],
+          };
+          provinces[provId] = tile;
+          createdCount++;
+
+          // Collect boundary sample points across rings for accurate neighbor detection
+          let minX = Infinity;
+          let maxX = -Infinity;
+          let minY = Infinity;
+          let maxY = -Infinity;
+          const pts: Point2D[] = [];
+          for (const { r, m } of sorted) {
+            if (m.minX < minX) minX = m.minX;
+            if (m.maxX > maxX) maxX = m.maxX;
+            if (m.minY < minY) minY = m.minY;
+            if (m.maxY > maxY) maxY = m.maxY;
+            const step = Math.max(1, Math.floor(r.length / 26));
+            for (let k = 0; k < r.length; k += step) {
+              pts.push(r[k]);
+            }
+          }
+          provSpatial.push({ id: provId, ownerSlug: slug, minX, maxX, minY, maxY, pts });
+        }
       }
     }
 
@@ -2768,16 +3401,25 @@ export function getEraWorldMapData(
           const [lon, lat] = unprojectMapXYToLonLat(largest.cx, largest.cy, theater, customBounds);
           provName = resolveSeparatedLandmassName(provName, lon, lat, usedProvNames, cIdx).name;
         }
+        const fallbackCityName = provName.split(' (')[0];
+        const fallbackVp = isPrimary ? 18 : 3;
+        const fallbackRegId = `reg_${slug}_base_${cIdx}`;
+        const fallbackRegName =
+          isPrimary ? REAL_FALLBACK_REGIONS_BY_SLUG[slug]?.[0] || state.name : fallbackCityName;
+        recordRegionRings(fallbackRegId, clusterRings);
         const tile: ProvinceTile = {
           id: provId,
           name: provName,
+          regionId: fallbackRegId,
+          regionName: fallbackRegName,
+          cities: [{ name: fallbackCityName, isCapital: isPrimary, vp: fallbackVp }],
           ownerSlug: slug,
           controllerSlug: slug,
           originalSlug: slug,
           center: [largest.cx, largest.cy],
           svgPath: ringsToPath(clusterRings),
           terrain: 'pianura',
-          victoryPoints: isPrimary ? 6 : 3,
+          victoryPoints: fallbackVp,
           territoryValuePct: 100,
           isCapital: isPrimary,
           neighbors: [],
@@ -2797,9 +3439,21 @@ export function getEraWorldMapData(
       const nationProvs = Object.values(provinces).filter((p) => p.ownerSlug === slug);
       if (!nationProvs.some((p) => p.isCapital) && nationProvs.length > 0) {
         nationProvs[0].isCapital = true;
-        nationProvs[0].victoryPoints = Math.max(8, nationProvs[0].victoryPoints);
+        nationProvs[0].victoryPoints = Math.max(18, nationProvs[0].victoryPoints);
+        if (nationProvs[0].cities.length > 0) {
+          nationProvs[0].cities[0] = {
+            ...nationProvs[0].cities[0],
+            isCapital: true,
+            vp: Math.max(18, nationProvs[0].cities[0].vp),
+          };
+        }
       }
     }
+  }
+
+  // Finalize crisp outer border SVG paths for EVERY real region (canceling internal sub-tile seams!)
+  for (const [regId, rRings] of regionRingsCollector.entries()) {
+    regionOutlinePaths[regId] = extractUnionOutlinePath(rRings);
   }
 
   // Normalize proportional territorial value % for every nation (sums to 100% per nation)
@@ -2950,12 +3604,160 @@ export function getEraWorldMapData(
     }
   }
 
+  // 5. Compute accurate coastal status (`isCoastal`) for naval fleet & amphibious invasion mechanics
+  const STRICTLY_LANDLOCKED_SLUGS = new Set<string>([
+    'svizzera',
+    'ungheria',
+    'cechia',
+    'repubblica-ceca',
+    'cecoslovacchia',
+    'slovacchia',
+    'lussemburgo',
+    'liechtenstein',
+    'andorra',
+    'san-marino',
+    'citta-del-vaticano',
+    'bielorussia',
+    'moldavia',
+    'serbia',
+    'macedonia-del-nord',
+    'kosovo',
+    'armenia',
+    'azerbaigian',
+    'kazakistan',
+    'uzbekistan',
+    'turkmenistan',
+    'kirghizistan',
+    'tagikistan',
+    'mongolia',
+    'afghanistan',
+    'nepal',
+    'bhutan',
+    'laos',
+    'bolivia',
+    'paraguay',
+    'mali',
+    'niger',
+    'ciad',
+    'burkina-faso',
+    'repubblica-centrafricana',
+    'sud-sudan',
+    'uganda',
+    'ruanda',
+    'burundi',
+    'zambia',
+    'zimbabwe',
+    'malawi',
+    'botswana',
+    'lesotho',
+    'eswatini',
+    'etiopia',
+    'tibet',
+    'xinjiang',
+    'ma-clique',
+    'shanxi',
+    'yunnan',
+    'cina-comunista',
+  ]);
+  // In WW2 & Modern, Austria is landlocked (in WW1, Austria-Hungary owns Trieste & Dalmatia!)
+  if (era !== 'ww1') {
+    STRICTLY_LANDLOCKED_SLUGS.add('austria');
+  }
+
+  // Provinces connected via explicit sea straits are guaranteed coastal
+  const straitLinkedIds = new Set<string>();
+  for (const [anchorA, anchorB] of NAVAL_CROSSING_ANCHORS) {
+    const pA = findNearestProvinceWithin(projectMapLonLat(anchorA[0], anchorA[1], theater, customBounds));
+    const pB = findNearestProvinceWithin(projectMapLonLat(anchorB[0], anchorB[1], theater, customBounds));
+    if (pA && pB && pA.id !== pB.id) {
+      straitLinkedIds.add(pA.id);
+      straitLinkedIds.add(pB.id);
+    }
+  }
+
+  // Check geometric boundary exposure: boundary points not touching any other province face sea/coast
+  const COAST_TOL = 5.4 * linearScale;
+  const COAST_TOL_SQ = COAST_TOL * COAST_TOL;
+  const spatialById = new Map(provSpatial.map((s) => [s.id, s]));
+
+  for (const sp of provSpatial) {
+    const tile = provinces[sp.id];
+    if (!tile) continue;
+    if (STRICTLY_LANDLOCKED_SLUGS.has(tile.ownerSlug)) {
+      tile.isCoastal = false;
+      continue;
+    }
+    if (straitLinkedIds.has(tile.id) || tile.id.includes('_p')) {
+      tile.isCoastal = true;
+      continue;
+    }
+
+    // Gather spatial data of all land neighbors (including slightly wider AABB neighbors)
+    const nearbySp = provSpatial.filter(
+      (other) =>
+        other.id !== sp.id &&
+        !(
+          sp.maxX + COAST_TOL < other.minX ||
+          other.maxX + COAST_TOL < sp.minX ||
+          sp.maxY + COAST_TOL < other.minY ||
+          other.maxY + COAST_TOL < sp.minY
+        )
+    );
+
+    if (nearbySp.length === 0) {
+      tile.isCoastal = true;
+      continue;
+    }
+
+    let exposedCount = 0;
+    const totalPts = Math.max(1, sp.pts.length);
+    for (let k = 0; k < sp.pts.length; k++) {
+      const px = sp.pts[k][0];
+      const py = sp.pts[k][1];
+      let touchesOther = false;
+      for (let m = 0; m < nearbySp.length && !touchesOther; m++) {
+        const o = nearbySp[m];
+        if (
+          px < o.minX - COAST_TOL ||
+          px > o.maxX + COAST_TOL ||
+          py < o.minY - COAST_TOL ||
+          py > o.maxY + COAST_TOL
+        ) {
+          continue;
+        }
+        for (let q = 0; q < o.pts.length; q++) {
+          const dx = px - o.pts[q][0];
+          const dy = py - o.pts[q][1];
+          if (dx * dx + dy * dy <= COAST_TOL_SQ) {
+            touchesOther = true;
+            break;
+          }
+        }
+      }
+      if (!touchesOther) exposedCount++;
+    }
+
+    tile.isCoastal = exposedCount >= 3 && exposedCount / totalPts >= 0.16;
+  }
+
+  // Guarantee non-landlocked coastal nations with >=1 province have at least 1 coastal province
+  for (const [ownerSlug, owned] of provsByOwner.entries()) {
+    if (STRICTLY_LANDLOCKED_SLUGS.has(ownerSlug) || owned.length === 0) continue;
+    if (!owned.some((p) => p.isCoastal)) {
+      // Pick the province with the fewest neighbors (typically outer/coastal edge)
+      const best = [...owned].sort((a, b) => a.neighbors.length - b.neighbors.length)[0];
+      if (best) best.isCoastal = true;
+    }
+  }
+  void spatialById;
+
   // Keep stateBySlug referenced for future extensions
   void stateBySlug;
 
   const data: EraWorldMapData = {
     provinces,
     nationOutlinePaths,
+    regionOutlinePaths,
     nationCenters,
     backgroundLandPath,
   };

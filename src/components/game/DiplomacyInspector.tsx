@@ -1,17 +1,18 @@
 import { useState } from 'react';
-import { AlertTriangle, Handshake, ShieldAlert, Swords, X } from 'lucide-react';
-import { IDEOLOGY_FAMILY_LABELS, REGION_LABELS } from '../../data/types';
+import { AlertTriangle, Anchor, Handshake, ShieldAlert, Swords, X } from 'lucide-react';
+import { REGION_LABELS } from '../../data/types';
 import {
   CampaignState,
-  IDEOLOGY_COLORS,
   POSITIONING_LABELS,
   POWER_TIER_LABELS,
+  PP_COSTS,
   UltimatumDemandType,
 } from '../../game/gameTypes';
 import {
   calculateUltimatumAcceptance,
   calculateWarJustification,
   formatManpower,
+  getNationCoastalProvinces,
   isAtWarWith,
 } from '../../game/gameEngine';
 import { getTerritorialPositioning } from '../../game/worldGeoData';
@@ -25,13 +26,14 @@ interface DiplomacyInspectorProps {
   onDeclareWar: (targetSlug: string) => void;
   onSendUltimatum: (targetSlug: string, demandType: UltimatumDemandType) => void;
   onImproveRelations: (targetSlug: string) => void;
+  onOpenNavalAttack?: (targetSlug: string) => void;
   onClose: () => void;
 }
 
 const DEMAND_OPTIONS: { id: UltimatumDemandType; label: string; cost: number }[] = [
-  { id: 'territorio', label: 'Cessione Territoriale', cost: 40 },
-  { id: 'cambio_regime', label: 'Cambio di Regime', cost: 55 },
-  { id: 'annessione', label: 'Annessione Totale', cost: 75 },
+  { id: 'territorio', label: 'Cessione Territoriale', cost: PP_COSTS.ultimatumTerritorio },
+  { id: 'cambio_regime', label: 'Cambio di Regime', cost: PP_COSTS.ultimatumCambioRegime },
+  { id: 'annessione', label: 'Annessione Totale', cost: PP_COSTS.ultimatumAnnessione },
 ];
 
 export function DiplomacyInspector({
@@ -41,6 +43,7 @@ export function DiplomacyInspector({
   onDeclareWar,
   onSendUltimatum,
   onImproveRelations,
+  onOpenNavalAttack,
   onClose,
 }: DiplomacyInspectorProps) {
   const [demandType, setDemandType] = useState<UltimatumDemandType>('territorio');
@@ -61,11 +64,17 @@ export function DiplomacyInspector({
     !atWar &&
     (activeJust?.status === 'ready' || casusDays > 0);
 
-  const ultimatumEst = calculateUltimatumAcceptance(player, target, demandType);
+  const ultimatumEst = calculateUltimatumAcceptance(
+    player,
+    target,
+    demandType,
+    campaign.difficulty ?? 'normale'
+  );
   const pendingUlt = campaign.ultimatums.find(
     (u) => u.senderSlug === player.slug && u.targetSlug === target.slug && u.status === 'pending'
   );
-  const demandCost = DEMAND_OPTIONS.find((d) => d.id === demandType)?.cost ?? 40;
+  const demandCost = DEMAND_OPTIONS.find((d) => d.id === demandType)?.cost ?? PP_COSTS.ultimatumTerritorio;
+  const targetCoastalCount = getNationCoastalProvinces(campaign.provinces, target.slug).length;
 
   return (
     <aside
@@ -111,26 +120,139 @@ export function DiplomacyInspector({
       </div>
 
       {/* Key Stats */}
-      <div className="grid grid-cols-3 gap-2 border-b border-[#223041] bg-[#121C29] px-4 py-3 text-xs">
+      <div className="grid grid-cols-4 gap-2 border-b border-[#223041] bg-[#121C29] px-4 py-3 text-xs">
         <div>
           <span className="block text-[10px] uppercase text-[#8293A6]">Potenza</span>
-          <span className="font-mono text-base font-semibold text-[#E5C068] tabular-nums">
+          <span className="font-mono text-sm font-semibold text-[#E5C068] tabular-nums">
             {target.powerScore}/100
           </span>
         </div>
         <div>
           <span className="block text-[10px] uppercase text-[#8293A6]">Divisioni</span>
-          <span className="font-mono text-base font-semibold text-[#EEF1F5] tabular-nums">
+          <span className="font-mono text-sm font-semibold text-[#EEF1F5] tabular-nums">
             {target.divisions}
           </span>
         </div>
         <div>
+          <span className="block text-[10px] uppercase text-[#8293A6]">Marina</span>
+          <span className="font-mono text-sm font-semibold text-[#7DD3FC] tabular-nums">
+            {target.navalPower}
+          </span>
+        </div>
+        <div>
           <span className="block text-[10px] uppercase text-[#8293A6]">Popolazione</span>
-          <span className="font-mono text-base font-semibold text-[#EEF1F5] tabular-nums">
+          <span className="font-mono text-sm font-semibold text-[#EEF1F5] tabular-nums">
             {formatManpower(target.population)}
           </span>
         </div>
       </div>
+
+      {/* Real Regions -> Internal Tiles & Victory Points Breakdown */}
+      {(() => {
+        const ownedTiles = Object.values(campaign.provinces).filter(
+          (p) => p.ownerSlug === target.slug
+        );
+        if (ownedTiles.length === 0) return null;
+        const totalVp = ownedTiles.reduce((s, p) => s + p.victoryPoints, 0);
+
+        const regionGroupsMap = new Map<
+          string,
+          {
+            regionId: string;
+            regionName: string;
+            tileCount: number;
+            totalVp: number;
+            hasCapital: boolean;
+            cities: string[];
+          }
+        >();
+
+        for (const tile of ownedTiles) {
+          const rKey = tile.regionId || tile.regionName || tile.id;
+          const rName = tile.regionName || tile.name;
+          const existing = regionGroupsMap.get(rKey);
+          const tileCityNames =
+            tile.cities && tile.cities.length > 0
+              ? tile.cities.map((c) => c.name)
+              : [tile.name];
+
+          if (existing) {
+            existing.tileCount += 1;
+            existing.totalVp += tile.victoryPoints;
+            if (tile.isCapital) existing.hasCapital = true;
+            for (const cn of tileCityNames) {
+              if (!existing.cities.includes(cn)) existing.cities.push(cn);
+            }
+          } else {
+            regionGroupsMap.set(rKey, {
+              regionId: rKey,
+              regionName: rName,
+              tileCount: 1,
+              totalVp: tile.victoryPoints,
+              hasCapital: Boolean(tile.isCapital),
+              cities: [...tileCityNames],
+            });
+          }
+        }
+
+        const groupedRegions = Array.from(regionGroupsMap.values()).sort(
+          (a, b) => Number(b.hasCapital) - Number(a.hasCapital) || b.totalVp - a.totalVp
+        );
+
+        return (
+          <div
+            data-testid="inspector-regions-breakdown"
+            className="border-b border-[#223041] bg-[#0D151F] px-4 py-3 text-xs"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10.5px] font-semibold tracking-wider text-[#8BA0B6] uppercase">
+                Regioni &amp; Punti Vittoria
+              </span>
+              <span className="font-mono text-[11px] text-[#F5D57A] tabular-nums">
+                {totalVp} PV · {groupedRegions.length} reg. · {ownedTiles.length} tile
+              </span>
+            </div>
+            <ul className="mt-2 space-y-1.5">
+              {groupedRegions.slice(0, 6).map((reg) => {
+                const citiesText = reg.cities.slice(0, 3).join(', ');
+                return (
+                  <li
+                    key={reg.regionId}
+                    className="flex items-baseline justify-between gap-2 text-[11px]"
+                  >
+                    <div className="min-w-0 truncate">
+                      <span
+                        className={
+                          reg.hasCapital ? 'font-semibold text-[#FDE68A]' : 'font-medium text-[#DCE5F0]'
+                        }
+                      >
+                        {reg.hasCapital ? '★ ' : ''}
+                        {reg.regionName}
+                      </span>
+                      <span className="ml-1 font-mono text-[9.5px] text-[#7DD3FC]">
+                        [{reg.tileCount} tile]
+                      </span>
+                      <span className="ml-1 text-[10px] text-[#8396AA]">({citiesText})</span>
+                    </div>
+                    <span
+                      className={`shrink-0 font-mono text-[11px] tabular-nums ${
+                        reg.hasCapital ? 'font-bold text-[#F5D57A]' : 'text-[#A6B7C9]'
+                      }`}
+                    >
+                      {reg.totalVp} PV
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+            {groupedRegions.length > 6 && (
+              <div className="mt-1 text-[10px] text-[#72879D]">
+                +{groupedRegions.length - 6} altre regioni reali suddivise in tile
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Ideology & Positioning */}
       <div className="border-b border-[#223041] px-4 py-3 text-xs space-y-1.5">
@@ -246,8 +368,20 @@ export function DiplomacyInspector({
 
             <div className="mt-3 space-y-2">
               {atWar ? (
-                <div className="border border-[#991B1B] bg-[#261418] px-3 py-2 text-center text-xs font-semibold text-[#FCA5A5]">
-                  Siete attualmente in guerra aperta!
+                <div className="space-y-2">
+                  <div className="border border-[#991B1B] bg-[#261418] px-3 py-2 text-center text-xs font-semibold text-[#FCA5A5]">
+                    Siete attualmente in guerra aperta!
+                  </div>
+                  {targetCoastalCount > 0 && onOpenNavalAttack && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenNavalAttack(target.slug)}
+                      className="flex min-h-[38px] w-full cursor-pointer items-center justify-center gap-2 border border-[#38BDF8] bg-[#10263A] px-3 py-2 text-xs font-semibold text-[#BAE6FD] transition-colors hover:bg-[#173652]"
+                    >
+                      <Anchor className="h-3.5 w-3.5" />
+                      <span>Pianifica Attacco Navale / Sbarco ({targetCoastalCount} coste)</span>
+                    </button>
+                  )}
                 </div>
               ) : canDeclareNow ? (
                 <button
@@ -372,16 +506,16 @@ export function DiplomacyInspector({
             <div className="p-4">
               <button
                 type="button"
-                disabled={player.politicalPower < 25}
+                disabled={player.politicalPower < PP_COSTS.improveRelations}
                 onClick={() => onImproveRelations(target.slug)}
                 className={`flex min-h-[38px] w-full items-center justify-center gap-2 border px-3 py-2 text-xs font-medium transition-colors ${
-                  player.politicalPower >= 25
+                  player.politicalPower >= PP_COSTS.improveRelations
                     ? 'cursor-pointer border-[#2E4259] bg-[#14202E] text-[#DCE4EE] hover:border-[#34D399]'
                     : 'cursor-not-allowed border-[#202D3C] bg-[#101822] text-[#607083]'
                 }`}
               >
                 <Handshake className="h-3.5 w-3.5 text-[#34D399]" />
-                <span>Migliora Relazioni (+22 · 25 PP)</span>
+                <span>Migliora Relazioni (+22 · {PP_COSTS.improveRelations} PP)</span>
               </button>
             </div>
           )}

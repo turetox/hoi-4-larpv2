@@ -2,10 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
+  Check,
   Play,
   Plus,
   RotateCcw,
+  Save,
   Shield,
+  SlidersHorizontal,
   Swords,
   Trophy,
   X,
@@ -15,9 +18,11 @@ import {
   CampaignState,
   ConscriptionLawId,
   CustomScenarioConfig,
+  GameDifficulty,
   MapLensMode,
   PoliticalActionType,
   POSITIONING_LABELS,
+  PP_COSTS,
   TheaterId,
   UltimatumDemandType,
   WarStance,
@@ -25,23 +30,30 @@ import {
 import {
   adoptSubIdeology,
   advanceCampaignDay,
+  buildNavalShips,
   callAllyIntoWar,
+  cancelResearch,
   changeConscriptionLaw,
   claimAllAffordableProvinces,
+  coastalNavalBombardment,
   computeRecruitableManpower,
   createCustomCampaign,
   createNewCampaign,
+  createTutorialCampaign,
   declareWar,
   DIVISION_MANPOWER_COST,
+  evaluateTutorialProgress,
   finalizePeaceConference,
   formatManpower,
   formHistoricalEmpire,
   getHistoricalEmpireById,
+  launchNavalInvasion,
   orderAllPlayerArmiesAdvance,
-  orderArmyMove,
+  orderMultipleArmiesMove,
   performPoliticalAction,
   pickRandomSetup,
   recruitDivision,
+  resolveIdeologyStoryChoice,
   respondToIncomingUltimatum,
   runCpuPeaceConferenceTurn,
   sendPlayerUltimatum,
@@ -49,73 +61,90 @@ import {
   startFocus,
   startResearch,
   startWarJustification,
+  stopArmiesMovement,
   togglePeaceProvinceDemand,
   togglePeacePuppetDemand,
   togglePeaceReparationsDemand,
 } from '../../game/gameEngine';
+import {
+  TutorialMissionAction,
+  TutorialUiSignals,
+} from '../../game/tutorialEngine';
 import { resolveEmpireProvincesOnMap } from '../../game/historicalEmpires';
-import { defaultSubIdeologyForFamily, type SubIdeologyId } from '../../game/ideologySystem';
+import { type SubIdeologyId } from '../../game/ideologySystem';
 import { soundFx } from '../../game/soundFx';
+import {
+  buildSaveSlotFromCampaign,
+  GameSettings,
+  GraphicsQuality,
+  LEGACY_CAMPAIGN_STORAGE_KEY,
+  loadAllSaveSlots,
+  loadGameSettings,
+  persistAllSaveSlots,
+  removeSaveSlotFromList,
+  SavedCampaignSlot,
+  saveGameSettings,
+  upsertSaveSlotInList,
+} from '../../game/gameSettings';
 import { CustomGameEditor } from './CustomGameEditor';
 import { DiplomacyInspector } from './DiplomacyInspector';
 import { FocusTreePanel } from './FocusTreePanel';
 import { FormableEmpiresPanel } from './FormableEmpiresPanel';
 import { GameTitleScreen } from './GameTitleScreen';
+import { IdeologyStoryModal, StoryChronicleDrawer } from './IdeologyStoryModal';
+import { MainMenuScreen } from './MainMenuScreen';
+import { NavalOperationsPanel } from './NavalOperationsPanel';
 import { PeaceConferenceModal } from './PeaceConferenceModal';
+import { PlayableTutorialBanner } from './PlayableTutorialBanner';
 import { PoliticsManpowerPanel } from './PoliticsManpowerPanel';
 import { ResearchPanel } from './ResearchPanel';
+import { LoadGameModal, SettingsModal } from './SettingsAndSavesModals';
+import { TutorialOverlay } from './TutorialOverlay';
 import { ActiveGameDrawer, WarRoomHud } from './WarRoomHud';
 import { WorldWarMap } from './WorldWarMap';
 
-const CAMPAIGN_STORAGE_KEY = 'iron_atlas_campaign_save_v2';
+const TUTORIAL_SEEN_STORAGE_KEY = 'iron_atlas_tutorial_seen_v1';
 
 interface GrandStrategyGameProps {
   allStates: StateRecord[];
   onOpenAtlas: () => void;
 }
 
-function loadSavedCampaign(): CampaignState | null {
-  try {
-    const raw = window.localStorage.getItem(CAMPAIGN_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as CampaignState;
-    if (
-      !parsed ||
-      !parsed.playerSlug ||
-      !parsed.nations ||
-      !parsed.nations[parsed.playerSlug] ||
-      !parsed.provinces ||
-      !Array.isArray(parsed.armies)
-    ) {
-      return null;
-    }
-    if (!parsed.theater) {
-      parsed.theater = 'world';
-    }
-    for (const nation of Object.values(parsed.nations)) {
-      if (!nation.subIdeology) {
-        nation.subIdeology = defaultSubIdeologyForFamily(nation.rulingIdeology, parsed.era, nation.slug);
-      }
-    }
-    return parsed;
-  } catch {
-    return null;
-  }
-}
-
 export function GrandStrategyGame({ allStates, onOpenAtlas }: GrandStrategyGameProps) {
+  const [titleView, setTitleView] = useState<'main_menu' | 'new_game'>('main_menu');
   const [selectedEra, setSelectedEra] = useState<EraId>('ww2');
   const [selectedTheater, setSelectedTheater] = useState<TheaterId>('world');
+  const [selectedDifficulty, setSelectedDifficulty] = useState<GameDifficulty>('normale');
   const [selectedStartSlug, setSelectedStartSlug] = useState<string>('italia');
-  const [savedCampaign, setSavedCampaign] = useState<CampaignState | null>(() => loadSavedCampaign());
+  const [settings, setSettings] = useState<GameSettings>(() => loadGameSettings());
+  const [saveSlots, setSaveSlots] = useState<SavedCampaignSlot[]>(() => loadAllSaveSlots());
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isLoadModalOpen, setIsLoadModalOpen] = useState(false);
+  const [saveConfirmMessage, setSaveConfirmMessage] = useState<string | null>(null);
   const [campaign, setCampaign] = useState<CampaignState | null>(null);
   const [isCustomEditorOpen, setIsCustomEditorOpen] = useState(false);
   const [activeDrawer, setActiveDrawer] = useState<ActiveGameDrawer>(null);
   const [selectedMapNation, setSelectedMapNation] = useState<string | null>(null);
-  const [selectedArmyId, setSelectedArmyId] = useState<string | null>(null);
+  const [selectedArmyIds, setSelectedArmyIds] = useState<string[]>([]);
   const [highlightedEmpireId, setHighlightedEmpireId] = useState<string | null>(null);
+  const [navalTargetNationSlug, setNavalTargetNationSlug] = useState<string | null>(null);
+  const [isTutorialOpen, setIsTutorialOpen] = useState(false);
+  const [tutorialSignals, setTutorialSignals] = useState<TutorialUiSignals>({
+    armyMovedByPlayer: false,
+    terrainLensVisited: false,
+    diplomacyTargetOpened: false,
+    skippedStepIds: [],
+  });
   const [lensMode, setLensMode] = useState<MapLensMode>('political');
-  const [muted, setMuted] = useState(false);
+
+  const muted = settings.muted;
+  const savedCampaign = saveSlots[0]?.state ?? null;
+
+  // Keep Web Audio mute synced with persisted settings
+  useEffect(() => {
+    soundFx.muted = settings.muted;
+    saveGameSettings(settings);
+  }, [settings]);
 
   const prevEventCountRef = useRef<number>(0);
 
@@ -140,12 +169,14 @@ export function GrandStrategyGame({ allStates, onOpenAtlas }: GrandStrategyGameP
       eraOverride?: EraId,
       slugOverride?: string,
       silent = false,
-      theaterOverride?: TheaterId
+      theaterOverride?: TheaterId,
+      difficultyOverride?: GameDifficulty
     ) => {
       const era = eraOverride ?? selectedEra;
       const slug = slugOverride ?? selectedStartSlug;
       const theater = theaterOverride ?? selectedTheater;
-      const fresh = createNewCampaign(allStates, era, slug, theater);
+      const difficulty = difficultyOverride ?? selectedDifficulty;
+      const fresh = createNewCampaign(allStates, era, slug, theater, difficulty);
       if (!silent) soundFx.click();
       if (document.activeElement instanceof HTMLElement) {
         document.activeElement.blur();
@@ -154,11 +185,39 @@ export function GrandStrategyGame({ allStates, onOpenAtlas }: GrandStrategyGameP
       setCampaign(fresh);
       setActiveDrawer(null);
       setSelectedMapNation(null);
-      setSelectedArmyId(null);
+      setSelectedArmyIds([]);
       setHighlightedEmpireId(null);
+      setNavalTargetNationSlug(null);
       prevEventCountRef.current = fresh.events.length;
     },
-    [allStates, selectedEra, selectedStartSlug, selectedTheater]
+    [allStates, selectedEra, selectedStartSlug, selectedTheater, selectedDifficulty]
+  );
+
+  const handleStartTutorialCampaign = useCallback(
+    (silent = false) => {
+      const fresh = createTutorialCampaign(allStates);
+      if (!silent) soundFx.click();
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      setIsCustomEditorOpen(false);
+      setIsTutorialOpen(false);
+      setCampaign(fresh);
+      setActiveDrawer(null);
+      setSelectedMapNation(null);
+      setSelectedArmyIds([]);
+      setHighlightedEmpireId(null);
+      setNavalTargetNationSlug(null);
+      setLensMode('political');
+      setTutorialSignals({
+        armyMovedByPlayer: false,
+        terrainLensVisited: false,
+        diplomacyTargetOpened: false,
+        skippedStepIds: [],
+      });
+      prevEventCountRef.current = fresh.events.length;
+    },
+    [allStates]
   );
 
   const handleStartCustomCampaign = useCallback(
@@ -172,28 +231,37 @@ export function GrandStrategyGame({ allStates, onOpenAtlas }: GrandStrategyGameP
       setCampaign(fresh);
       setActiveDrawer(null);
       setSelectedMapNation(null);
-      setSelectedArmyId(null);
+      setSelectedArmyIds([]);
       setHighlightedEmpireId(null);
       prevEventCountRef.current = fresh.events.length;
     },
     [allStates]
   );
 
-  // Support ?autostart=1 to jump directly into active gameplay
+  // Support ?autostart=1 and ?tutorial=1 query parameters
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    if (params.get('autostart') === '1' && !campaign) {
-      handleStartCampaign('ww2', 'italia', true);
+    if (!campaign) {
+      if (params.get('tutorial') === '1') {
+        handleStartTutorialCampaign(true);
+      } else if (params.get('autostart') === '1') {
+        handleStartCampaign('ww2', 'italia', true);
+      }
     }
-  }, [campaign, handleStartCampaign]);
+  }, [campaign, handleStartCampaign, handleStartTutorialCampaign]);
 
-  // Persist active campaign to localStorage periodically
+  // Persist active campaign automatically into the autosave slot every 3 days or on pause
   useEffect(() => {
     if (!campaign) return;
     if (campaign.dayIndex % 3 === 0 || campaign.phase !== 'playing') {
+      const autoSlot = buildSaveSlotFromCampaign(campaign, { isAutoSave: true });
+      setSaveSlots((prev) => {
+        const next = upsertSaveSlotInList(prev, autoSlot);
+        persistAllSaveSlots(next);
+        return next;
+      });
       try {
-        window.localStorage.setItem(CAMPAIGN_STORAGE_KEY, JSON.stringify(campaign));
-        setSavedCampaign(campaign);
+        window.localStorage.setItem(LEGACY_CAMPAIGN_STORAGE_KEY, JSON.stringify(campaign));
       } catch {
         // Ignore storage quota issues
       }
@@ -236,7 +304,9 @@ export function GrandStrategyGame({ allStates, onOpenAtlas }: GrandStrategyGameP
       campaign.phase !== 'playing' ||
       campaign.isSimPaused ||
       campaign.pendingIncomingUltimatum ||
-      campaign.peaceConference
+      campaign.peaceConference ||
+      campaign.activeStoryEvent ||
+      isTutorialOpen
     ) {
       return;
     }
@@ -255,6 +325,8 @@ export function GrandStrategyGame({ allStates, onOpenAtlas }: GrandStrategyGameP
     campaign?.speed,
     Boolean(campaign?.pendingIncomingUltimatum),
     Boolean(campaign?.peaceConference),
+    Boolean(campaign?.activeStoryEvent),
+    isTutorialOpen,
   ]);
 
   // Global keyboard shortcuts (Title Enter/Space, Playing Space/Esc/M/1/2/3/5)
@@ -265,23 +337,34 @@ export function GrandStrategyGame({ allStates, onOpenAtlas }: GrandStrategyGameP
       if (isTyping) return;
 
       if (!campaign) {
-        if (isCustomEditorOpen) return;
+        if (isCustomEditorOpen || isSettingsOpen || isLoadModalOpen) return;
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
-          handleStartCampaign();
+          if (titleView === 'main_menu') {
+            soundFx.click();
+            setTitleView('new_game');
+          } else {
+            handleStartCampaign();
+          }
         }
         return;
       }
 
       if (e.key === 'Escape') {
         e.preventDefault();
-        if (selectedArmyId) {
-          setSelectedArmyId(null);
+        if (isSettingsOpen) {
+          setIsSettingsOpen(false);
+        } else if (isLoadModalOpen) {
+          setIsLoadModalOpen(false);
+        } else if (selectedArmyIds.length > 0) {
+          setSelectedArmyIds([]);
         } else if (activeDrawer) {
           setActiveDrawer(null);
         } else if (campaign.phase === 'playing') {
+          setSaveConfirmMessage(null);
           setCampaign((prev) => (prev ? { ...prev, phase: 'paused' } : null));
         } else if (campaign.phase === 'paused') {
+          setSaveConfirmMessage(null);
           setCampaign((prev) => (prev ? { ...prev, phase: 'playing' } : null));
         }
         return;
@@ -291,15 +374,15 @@ export function GrandStrategyGame({ allStates, onOpenAtlas }: GrandStrategyGameP
         e.key === ' ' &&
         campaign.phase === 'playing' &&
         !campaign.pendingIncomingUltimatum &&
-        !campaign.peaceConference
+        !campaign.peaceConference &&
+        !campaign.activeStoryEvent &&
+        !isTutorialOpen &&
+        !isSettingsOpen
       ) {
         e.preventDefault();
         setCampaign((prev) => (prev ? { ...prev, isSimPaused: !prev.isSimPaused } : null));
       } else if (e.key.toLowerCase() === 'm') {
-        setMuted((prev) => {
-          soundFx.muted = !prev;
-          return !prev;
-        });
+        setSettings((prev) => ({ ...prev, muted: !prev.muted }));
       } else if (e.key === '1' && campaign.phase === 'playing') {
         setCampaign((prev) => (prev ? { ...prev, speed: 1, isSimPaused: false } : null));
       } else if (e.key === '2' && campaign.phase === 'playing') {
@@ -313,7 +396,16 @@ export function GrandStrategyGame({ allStates, onOpenAtlas }: GrandStrategyGameP
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [campaign, isCustomEditorOpen, activeDrawer, selectedArmyId, handleStartCampaign]);
+  }, [
+    campaign,
+    titleView,
+    isCustomEditorOpen,
+    isSettingsOpen,
+    isLoadModalOpen,
+    activeDrawer,
+    selectedArmyIds,
+    handleStartCampaign,
+  ]);
 
   const handleRandomNation = () => {
     const pick = pickRandomSetup(allStates, 'nation', selectedEra, Math.random, selectedTheater);
@@ -328,19 +420,52 @@ export function GrandStrategyGame({ allStates, onOpenAtlas }: GrandStrategyGameP
     setSelectedStartSlug(pick.playerSlug);
   };
 
-  const handleContinueCampaign = () => {
-    if (!savedCampaign) return;
+  const handleLoadSlot = (slot: SavedCampaignSlot) => {
     soundFx.click();
-    setCampaign({ ...savedCampaign, phase: 'playing' });
+    setIsLoadModalOpen(false);
+    setIsCustomEditorOpen(false);
+    setCampaign({ ...slot.state, phase: 'playing' });
     setActiveDrawer(null);
     setSelectedMapNation(null);
+    setSelectedArmyIds([]);
+    setHighlightedEmpireId(null);
+    setNavalTargetNationSlug(null);
+    prevEventCountRef.current = slot.state.events.length;
+  };
+
+  const handleDeleteSlot = (slotId: string) => {
+    soundFx.click();
+    setSaveSlots((prev) => {
+      const next = removeSaveSlotFromList(prev, slotId);
+      persistAllSaveSlots(next);
+      return next;
+    });
+  };
+
+  const handleManualSaveCampaign = () => {
+    if (!campaign) return;
+    soundFx.click();
+    const slot = buildSaveSlotFromCampaign(campaign, { isAutoSave: false });
+    setSaveSlots((prev) => {
+      const next = upsertSaveSlotInList(prev, slot);
+      persistAllSaveSlots(next);
+      return next;
+    });
+    setSaveConfirmMessage(`Salvato: ${slot.playerName} (${slot.dateLabel})`);
+  };
+
+  const handleContinueCampaign = () => {
+    if (!saveSlots[0]) return;
+    handleLoadSlot(saveSlots[0]);
+  };
+
+  const handleChangeGraphicsQuality = (graphicsQuality: GraphicsQuality) => {
+    soundFx.click();
+    setSettings((prev) => ({ ...prev, graphicsQuality }));
   };
 
   const handleToggleMute = () => {
-    setMuted((prev) => {
-      soundFx.muted = !prev;
-      return !prev;
-    });
+    setSettings((prev) => ({ ...prev, muted: !prev.muted }));
   };
 
   const { highlightedProvinceIds, highlightedEmpireName } = useMemo(() => {
@@ -361,12 +486,18 @@ export function GrandStrategyGame({ allStates, onOpenAtlas }: GrandStrategyGameP
     };
   }, [campaign, highlightedEmpireId]);
 
+  const tutorialProgress = useMemo(() => {
+    if (!campaign?.isTutorial) return null;
+    return evaluateTutorialProgress(campaign, tutorialSignals);
+  }, [campaign, tutorialSignals]);
+
   if (!campaign) {
     if (isCustomEditorOpen) {
       return (
         <CustomGameEditor
           allStates={allStates}
           initialEra={selectedEra}
+          initialDifficulty={selectedDifficulty}
           onBack={() => {
             soundFx.click();
             setIsCustomEditorOpen(false);
@@ -375,26 +506,92 @@ export function GrandStrategyGame({ allStates, onOpenAtlas }: GrandStrategyGameP
         />
       );
     }
+
+    if (titleView === 'main_menu') {
+      return (
+        <>
+          <MainMenuScreen
+            saveCount={saveSlots.length}
+            graphicsQuality={settings.graphicsQuality}
+            onNewGame={() => {
+              soundFx.click();
+              setTitleView('new_game');
+            }}
+            onOpenLoadGame={() => {
+              soundFx.click();
+              setIsLoadModalOpen(true);
+            }}
+            onOpenSettings={() => {
+              soundFx.click();
+              setIsSettingsOpen(true);
+            }}
+          />
+          {isLoadModalOpen && (
+            <LoadGameModal
+              saveSlots={saveSlots}
+              onLoadSlot={handleLoadSlot}
+              onDeleteSlot={handleDeleteSlot}
+              onClose={() => {
+                soundFx.click();
+                setIsLoadModalOpen(false);
+              }}
+            />
+          )}
+          {isSettingsOpen && (
+            <SettingsModal
+              settings={settings}
+              onChangeGraphicsQuality={handleChangeGraphicsQuality}
+              onToggleMute={handleToggleMute}
+              onClose={() => {
+                soundFx.click();
+                setIsSettingsOpen(false);
+              }}
+            />
+          )}
+        </>
+      );
+    }
+
     return (
-      <GameTitleScreen
-        allStates={allStates}
-        selectedEra={selectedEra}
-        selectedTheater={selectedTheater}
-        selectedSlug={selectedStartSlug}
-        hasSavedCampaign={Boolean(savedCampaign)}
-        onSelectEra={setSelectedEra}
-        onSelectTheater={setSelectedTheater}
-        onSelectSlug={setSelectedStartSlug}
-        onRandomNation={handleRandomNation}
-        onRandomAll={handleRandomAll}
-        onStartCampaign={() => handleStartCampaign()}
-        onOpenCustomEditor={() => {
-          soundFx.click();
-          setIsCustomEditorOpen(true);
-        }}
-        onContinueCampaign={handleContinueCampaign}
-        onOpenAtlas={onOpenAtlas}
-      />
+      <>
+        <GameTitleScreen
+          allStates={allStates}
+          selectedEra={selectedEra}
+          selectedTheater={selectedTheater}
+          selectedDifficulty={selectedDifficulty}
+          selectedSlug={selectedStartSlug}
+          hasSavedCampaign={Boolean(savedCampaign)}
+          onSelectEra={setSelectedEra}
+          onSelectTheater={setSelectedTheater}
+          onSelectDifficulty={setSelectedDifficulty}
+          onSelectSlug={setSelectedStartSlug}
+          onRandomNation={handleRandomNation}
+          onRandomAll={handleRandomAll}
+          onStartCampaign={() => handleStartCampaign()}
+          onStartTutorialCampaign={() => handleStartTutorialCampaign(false)}
+          onOpenCustomEditor={() => {
+            soundFx.click();
+            setIsCustomEditorOpen(true);
+          }}
+          onContinueCampaign={handleContinueCampaign}
+          onOpenAtlas={onOpenAtlas}
+          onBackToMainMenu={() => {
+            soundFx.click();
+            setTitleView('main_menu');
+          }}
+        />
+        {isSettingsOpen && (
+          <SettingsModal
+            settings={settings}
+            onChangeGraphicsQuality={handleChangeGraphicsQuality}
+            onToggleMute={handleToggleMute}
+            onClose={() => {
+              soundFx.click();
+              setIsSettingsOpen(false);
+            }}
+          />
+        )}
+      </>
     );
   }
 
@@ -426,6 +623,10 @@ export function GrandStrategyGame({ allStates, onOpenAtlas }: GrandStrategyGameP
           setCampaign((prev) => (prev ? { ...prev, speed: sp, isSimPaused: false } : null));
         }}
         onToggleMute={handleToggleMute}
+        onOpenTutorial={() => {
+          soundFx.click();
+          setIsTutorialOpen(true);
+        }}
         onOpenPauseMenu={() => {
           soundFx.click();
           setCampaign((prev) => (prev ? { ...prev, phase: 'paused' } : null));
@@ -439,8 +640,10 @@ export function GrandStrategyGame({ allStates, onOpenAtlas }: GrandStrategyGameP
           <WorldWarMap
             campaign={campaign}
             selectedNationSlug={selectedMapNation}
-            selectedArmyId={selectedArmyId}
+            selectedArmyIds={selectedArmyIds}
             lensMode={lensMode}
+            graphicsQuality={settings.graphicsQuality}
+            hasTutorialBanner={Boolean(tutorialProgress)}
             highlightedProvinceIds={highlightedProvinceIds}
             highlightedEmpireName={highlightedEmpireName}
             onClearEmpireHighlight={() => setHighlightedEmpireId(null)}
@@ -448,10 +651,22 @@ export function GrandStrategyGame({ allStates, onOpenAtlas }: GrandStrategyGameP
               soundFx.click();
               setActiveDrawer('empires');
             }}
-            onChangeLensMode={setLensMode}
+            onChangeLensMode={(mode) => {
+              setLensMode(mode);
+              if (mode === 'terrain') {
+                setTutorialSignals((prev) =>
+                  prev.terrainLensVisited ? prev : { ...prev, terrainLensVisited: true }
+                );
+              }
+            }}
             onSelectNation={(slug) => {
               soundFx.click();
               setSelectedMapNation(slug);
+              if (slug !== campaign.playerSlug) {
+                setTutorialSignals((prev) =>
+                  prev.diplomacyTargetOpened ? prev : { ...prev, diplomacyTargetOpened: true }
+                );
+              }
               if (
                 activeDrawer === 'focus' ||
                 activeDrawer === 'research' ||
@@ -461,52 +676,131 @@ export function GrandStrategyGame({ allStates, onOpenAtlas }: GrandStrategyGameP
                 setActiveDrawer(null);
               }
             }}
-            onSelectArmy={(armyId) => {
+            onSelectArmies={(armyIds) => {
               soundFx.click();
-              setSelectedArmyId(armyId);
+              setSelectedArmyIds(armyIds);
             }}
-            onOrderArmyMove={(armyId, targetProvinceId) => {
+            onOrderArmiesMove={(armyIds, targetProvinceId) => {
               soundFx.click();
-              setCampaign((prev) => (prev ? orderArmyMove(prev, armyId, targetProvinceId) : null));
+              setCampaign((prev) =>
+                prev ? orderMultipleArmiesMove(prev, armyIds, targetProvinceId) : null
+              );
+              setTutorialSignals((prev) =>
+                prev.armyMovedByPlayer ? prev : { ...prev, armyMovedByPlayer: true }
+              );
+            }}
+            onStopArmies={(armyIds) => {
+              soundFx.click();
+              setCampaign((prev) => (prev ? stopArmiesMovement(prev, armyIds) : null));
             }}
             onAutoAdvanceArmies={() => {
               soundFx.click();
               setCampaign((prev) => (prev ? orderAllPlayerArmiesAdvance(prev) : null));
+              setTutorialSignals((prev) =>
+                prev.armyMovedByPlayer ? prev : { ...prev, armyMovedByPlayer: true }
+              );
             }}
           />
 
-          {/* Full-Height Left/Center Strategic Drawer (Focus, Research, Politics, Wars, Log) */}
-          {activeDrawer && (
+          {/* LIVE INTERACTIVE PLAYABLE TUTORIAL TRACKER (Top-Left Floating Briefing) */}
+          {tutorialProgress && !activeDrawer && (
+            <div className="pointer-events-none absolute top-3 left-3 z-20">
+              <PlayableTutorialBanner
+                progress={tutorialProgress}
+                onTriggerAction={(action: TutorialMissionAction) => {
+                  soundFx.click();
+                  if (action === 'open_focus') {
+                    setActiveDrawer('focus');
+                  } else if (action === 'open_research') {
+                    setActiveDrawer('research');
+                  } else if (action === 'select_army') {
+                    const firstArmy = campaign.armies.find(
+                      (a) => a.ownerSlug === campaign.playerSlug
+                    );
+                    if (firstArmy) setSelectedArmyIds([firstArmy.id]);
+                  } else if (action === 'enable_terrain_lens') {
+                    setLensMode('terrain');
+                    setTutorialSignals((prev) => ({ ...prev, terrainLensVisited: true }));
+                  } else if (action === 'open_diplomacy_target') {
+                    const targetSlug = tutorialProgress.recommendedTargetSlug;
+                    if (targetSlug) {
+                      setSelectedMapNation(targetSlug);
+                      setTutorialSignals((prev) => ({ ...prev, diplomacyTargetOpened: true }));
+                    }
+                  } else if (action === 'advance_front') {
+                    setCampaign((prev) => {
+                      if (!prev) return null;
+                      const advanced = orderAllPlayerArmiesAdvance(prev);
+                      return { ...advanced, isSimPaused: false, speed: Math.max(2, advanced.speed) as 1 | 2 | 3 | 5 };
+                    });
+                  }
+                }}
+                onSkipCurrentStep={(stepId) => {
+                  soundFx.click();
+                  setTutorialSignals((prev) => ({
+                    ...prev,
+                    skippedStepIds: prev.skippedStepIds.includes(stepId)
+                      ? prev.skippedStepIds
+                      : [...prev.skippedStepIds, stepId],
+                  }));
+                }}
+                onFinishTutorial={() => {
+                  soundFx.click();
+                  setCampaign((prev) => (prev ? { ...prev, isTutorial: false } : null));
+                }}
+                onReturnToMenu={() => {
+                  soundFx.click();
+                  setCampaign(null);
+                  setActiveDrawer(null);
+                  setSelectedMapNation(null);
+                }}
+              />
+            </div>
+          )}
+
+          {/* FULL-SCREEN HOI4 FOCUS TREE MODAL */}
+          {activeDrawer === 'focus' && (
+            <FocusTreePanel
+              campaign={campaign}
+              onStartFocus={(focusId) => {
+                soundFx.click();
+                setCampaign((prev) => (prev ? startFocus(prev, focusId) : null));
+              }}
+              onClose={() => setActiveDrawer(null)}
+            />
+          )}
+
+          {/* HOI4 LEFT-SIDE RESEARCH SLOTS DRAWER (floats directly over left edge of live map -> clicks open Full Tech Tree!) */}
+          {activeDrawer === 'research' && (
+            <div className="pointer-events-none absolute inset-0 z-20 flex">
+              <ResearchPanel
+                campaign={campaign}
+                onStartResearch={(techId) => {
+                  soundFx.click();
+                  setCampaign((prev) => (prev ? startResearch(prev, techId) : null));
+                }}
+                onCancelResearch={(techId) => {
+                  soundFx.click();
+                  setCampaign((prev) => (prev ? cancelResearch(prev, techId) : null));
+                }}
+                onClose={() => setActiveDrawer(null)}
+              />
+            </div>
+          )}
+
+          {/* Full-Height Left/Center Strategic Drawer (Politics, Naval, Story, Empires, Wars, Log) */}
+          {activeDrawer && activeDrawer !== 'focus' && activeDrawer !== 'research' && (
             <div className="absolute inset-0 z-20 flex bg-[#080E16]/75">
               <div
                 className={`h-full shadow-2xl ${
-                  activeDrawer === 'wars' || activeDrawer === 'log'
-                    ? 'w-full max-w-[540px]'
-                    : 'w-full max-w-[1160px]'
+                  activeDrawer === 'wars' ||
+                  activeDrawer === 'log' ||
+                  activeDrawer === 'story' ||
+                  activeDrawer === 'naval'
+                    ? 'w-full max-w-[600px]'
+                    : 'w-full max-w-[1220px]'
                 }`}
               >
-                {activeDrawer === 'focus' && (
-                  <FocusTreePanel
-                    campaign={campaign}
-                    onStartFocus={(focusId) => {
-                      soundFx.click();
-                      setCampaign((prev) => (prev ? startFocus(prev, focusId) : null));
-                    }}
-                    onClose={() => setActiveDrawer(null)}
-                  />
-                )}
-
-                {activeDrawer === 'research' && (
-                  <ResearchPanel
-                    campaign={campaign}
-                    onStartResearch={(techId) => {
-                      soundFx.click();
-                      setCampaign((prev) => (prev ? startResearch(prev, techId) : null));
-                    }}
-                    onClose={() => setActiveDrawer(null)}
-                  />
-                )}
-
                 {activeDrawer === 'politics' && (
                   <PoliticsManpowerPanel
                     campaign={campaign}
@@ -528,6 +822,37 @@ export function GrandStrategyGame({ allStates, onOpenAtlas }: GrandStrategyGameP
                       soundFx.click();
                       setCampaign((prev) => (prev ? recruitDivision(prev) : null));
                     }}
+                    onClose={() => setActiveDrawer(null)}
+                  />
+                )}
+
+                {activeDrawer === 'naval' && (
+                  <NavalOperationsPanel
+                    campaign={campaign}
+                    initialTargetNationSlug={navalTargetNationSlug}
+                    onBuildShips={() => {
+                      soundFx.click();
+                      setCampaign((prev) => (prev ? buildNavalShips(prev) : null));
+                    }}
+                    onLaunchInvasion={(originId, targetId, divs) => {
+                      soundFx.warDeclared();
+                      setCampaign((prev) =>
+                        prev ? launchNavalInvasion(prev, originId, targetId, divs) : null
+                      );
+                    }}
+                    onCoastalBombardment={(targetId) => {
+                      soundFx.warDeclared();
+                      setCampaign((prev) =>
+                        prev ? coastalNavalBombardment(prev, targetId) : null
+                      );
+                    }}
+                    onClose={() => setActiveDrawer(null)}
+                  />
+                )}
+
+                {activeDrawer === 'story' && (
+                  <StoryChronicleDrawer
+                    campaign={campaign}
                     onClose={() => setActiveDrawer(null)}
                   />
                 )}
@@ -584,14 +909,14 @@ export function GrandStrategyGame({ allStates, onOpenAtlas }: GrandStrategyGameP
                             Riserva Arruolabile: {formatManpower(mp.availableManpower)}
                           </span>
                           <span className="block text-[11px] text-[#95A6B8]">
-                            Recluta nuove divisioni (10k uomini · 15 PP) per rafforzare il fronte
+                            Recluta nuove divisioni (10k uomini · {PP_COSTS.recruitDivision} PP) per rafforzare il fronte
                           </span>
                         </div>
                         <button
                           type="button"
                           disabled={
                             mp.availableManpower < DIVISION_MANPOWER_COST ||
-                            player.politicalPower < 15
+                            player.politicalPower < PP_COSTS.recruitDivision
                           }
                           onClick={() => {
                             soundFx.click();
@@ -599,7 +924,7 @@ export function GrandStrategyGame({ allStates, onOpenAtlas }: GrandStrategyGameP
                           }}
                           className={`inline-flex min-h-[36px] items-center gap-1.5 px-3 py-1.5 text-xs font-semibold whitespace-nowrap ${
                             mp.availableManpower >= DIVISION_MANPOWER_COST &&
-                            player.politicalPower >= 15
+                            player.politicalPower >= PP_COSTS.recruitDivision
                               ? 'cursor-pointer border border-[#DFB963] bg-[#C89B3C] text-[#0C1219] hover:bg-[#D9AE52]'
                               : 'cursor-not-allowed border border-[#243447] bg-[#16202D] text-[#6B7B8E]'
                           }`}
@@ -876,11 +1201,47 @@ export function GrandStrategyGame({ allStates, onOpenAtlas }: GrandStrategyGameP
                   prev ? performPoliticalAction(prev, 'improve_relations', undefined, slug) : null
                 );
               }}
+              onOpenNavalAttack={(slug) => {
+                soundFx.click();
+                setNavalTargetNationSlug(slug);
+                setActiveDrawer('naval');
+              }}
               onClose={() => setSelectedMapNation(null)}
             />
           </div>
         )}
       </div>
+
+      {/* IDEOLOGY-DRIVEN BRANCHING STORY EVENT MODAL */}
+      {campaign.activeStoryEvent && !campaign.peaceConference && !incomingUlt && (
+        <IdeologyStoryModal
+          campaign={campaign}
+          event={campaign.activeStoryEvent}
+          onChoose={(choiceId) => {
+            soundFx.focusComplete();
+            setCampaign((prev) => (prev ? resolveIdeologyStoryChoice(prev, choiceId) : null));
+          }}
+        />
+      )}
+
+      {/* INTERACTIVE GUIDED TUTORIAL OVERLAY */}
+      {isTutorialOpen && (
+        <TutorialOverlay
+          onClose={() => {
+            try {
+              window.localStorage.setItem(TUTORIAL_SEEN_STORAGE_KEY, '1');
+            } catch {
+              // ignore storage errors
+            }
+            setIsTutorialOpen(false);
+          }}
+          onJumpToDrawer={(drawer) => {
+            soundFx.click();
+            setActiveDrawer(drawer);
+          }}
+          onStartPlayableTutorial={() => handleStartTutorialCampaign(false)}
+        />
+      )}
 
       {/* INTERACTIVE PEACE CONFERENCE MODAL (Trattato di Pace con Token di Contributo Bellico) */}
       {campaign.peaceConference && (
@@ -1022,6 +1383,7 @@ export function GrandStrategyGame({ allStates, onOpenAtlas }: GrandStrategyGameP
                 type="button"
                 onClick={() => {
                   soundFx.click();
+                  setSaveConfirmMessage(null);
                   setCampaign((prev) => (prev ? { ...prev, phase: 'playing' } : null));
                 }}
                 className="flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 border border-[#DFB963] bg-[#C89B3C] px-4 py-2 text-xs font-semibold text-[#0C1219] hover:bg-[#D9AE52]"
@@ -1029,13 +1391,52 @@ export function GrandStrategyGame({ allStates, onOpenAtlas }: GrandStrategyGameP
                 <Play className="h-4 w-4 fill-current" />
                 Riprendi Campagna
               </button>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  data-testid="pause-save-btn"
+                  onClick={handleManualSaveCampaign}
+                  className="flex min-h-[42px] w-full cursor-pointer items-center justify-center gap-2 border border-[#3B5470] bg-[#162435] px-3 py-2 text-xs font-semibold text-[#E5EDF7] hover:border-[#C89B3C] hover:bg-[#1E3147]"
+                >
+                  <Save className="h-3.5 w-3.5 text-[#C89B3C]" />
+                  <span>Salva Partita</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="pause-settings-btn"
+                  onClick={() => {
+                    soundFx.click();
+                    setIsSettingsOpen(true);
+                  }}
+                  className="flex min-h-[42px] w-full cursor-pointer items-center justify-center gap-2 border border-[#3B5470] bg-[#162435] px-3 py-2 text-xs font-semibold text-[#E5EDF7] hover:border-[#C89B3C] hover:bg-[#1E3147]"
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-[#C89B3C]" />
+                  <span>Impostazioni</span>
+                </button>
+              </div>
+              {saveConfirmMessage && (
+                <p
+                  data-testid="save-confirm-banner"
+                  className="flex items-center justify-center gap-1.5 border border-[#2F6A52] bg-[#10261E] px-3 py-1.5 text-xs text-[#A7F3D0]"
+                >
+                  <Check className="h-3.5 w-3.5 shrink-0" />
+                  <span>{saveConfirmMessage}</span>
+                </p>
+              )}
               <button
                 type="button"
                 onClick={() => {
+                  setSaveConfirmMessage(null);
                   if (campaign.customConfig) {
                     handleStartCustomCampaign(campaign.customConfig);
                   } else {
-                    handleStartCampaign(campaign.era, campaign.playerSlug, false, campaign.theater);
+                    handleStartCampaign(
+                      campaign.era,
+                      campaign.playerSlug,
+                      false,
+                      campaign.theater,
+                      campaign.difficulty
+                    );
                   }
                 }}
                 className="flex min-h-[42px] w-full cursor-pointer items-center justify-center gap-2 border border-[#31445A] bg-[#162231] px-4 py-2 text-xs font-medium text-[#DCE4EE] hover:bg-[#1E2E42]"
@@ -1045,15 +1446,18 @@ export function GrandStrategyGame({ allStates, onOpenAtlas }: GrandStrategyGameP
               </button>
               <button
                 type="button"
+                data-testid="pause-return-main-menu-btn"
                 onClick={() => {
                   soundFx.click();
+                  setSaveConfirmMessage(null);
                   setCampaign(null);
+                  setTitleView('main_menu');
                   setActiveDrawer(null);
                   setSelectedMapNation(null);
                 }}
                 className="min-h-[42px] w-full cursor-pointer border border-[#263547] bg-[#111A24] px-4 py-2 text-xs font-medium text-[#A9B7C7] hover:text-white"
               >
-                Torna al Menu Scelta Epoca &amp; Nazione
+                Torna al Menu Principale
               </button>
               <button
                 type="button"
@@ -1066,6 +1470,19 @@ export function GrandStrategyGame({ allStates, onOpenAtlas }: GrandStrategyGameP
             </div>
           </div>
         </div>
+      )}
+
+      {/* IN-GAME SETTINGS MODAL */}
+      {isSettingsOpen && (
+        <SettingsModal
+          settings={settings}
+          onChangeGraphicsQuality={handleChangeGraphicsQuality}
+          onToggleMute={handleToggleMute}
+          onClose={() => {
+            soundFx.click();
+            setIsSettingsOpen(false);
+          }}
+        />
       )}
 
       {/* VICTORY / DEFEAT MODAL */}

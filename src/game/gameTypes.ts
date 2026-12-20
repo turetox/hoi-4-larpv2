@@ -3,6 +3,96 @@ import type { SubIdeologyId } from './ideologySystem';
 
 export type GamePhase = 'title' | 'playing' | 'paused' | 'victory' | 'defeat';
 
+export type GameDifficulty = 'recluta' | 'normale' | 'veterano' | 'elite';
+
+export interface DifficultyConfig {
+  id: GameDifficulty;
+  label: string;
+  shortLabel: string;
+  description: string;
+  playerPpMult: number;
+  cpuCombatMult: number;
+  cpuOrgRecoveryBonus: number;
+  cpuGrowthIntervalDays: number;
+  cpuAggressionMult: number;
+  ultimatumResistancePenalty: number; // subtracted from player ultimatum acceptance %
+}
+
+export const DIFFICULTY_CONFIGS: Record<GameDifficulty, DifficultyConfig> = {
+  recluta: {
+    id: 'recluta',
+    label: 'Recluta',
+    shortLabel: 'Recluta',
+    description: 'Più Potere Politico (+25%), IA prudente, combattimenti più favorevoli.',
+    playerPpMult: 1.25,
+    cpuCombatMult: 0.85,
+    cpuOrgRecoveryBonus: 0,
+    cpuGrowthIntervalDays: 42,
+    cpuAggressionMult: 0.7,
+    ultimatumResistancePenalty: -6,
+  },
+  normale: {
+    id: 'normale',
+    label: 'Normale',
+    shortLabel: 'Normale',
+    description: 'Equilibrio strategico standard tra economia, diplomazia e IA.',
+    playerPpMult: 1.0,
+    cpuCombatMult: 1.0,
+    cpuOrgRecoveryBonus: 1,
+    cpuGrowthIntervalDays: 28,
+    cpuAggressionMult: 1.0,
+    ultimatumResistancePenalty: 0,
+  },
+  veterano: {
+    id: 'veterano',
+    label: 'Veterano',
+    shortLabel: 'Veterano',
+    description: 'PP più scarso (-18%), IA attiva su ricerca, flotta e difese (+15% combattimento).',
+    playerPpMult: 0.82,
+    cpuCombatMult: 1.15,
+    cpuOrgRecoveryBonus: 2,
+    cpuGrowthIntervalDays: 20,
+    cpuAggressionMult: 1.25,
+    ultimatumResistancePenalty: 10,
+  },
+  elite: {
+    id: 'elite',
+    label: 'Élite',
+    shortLabel: 'Élite',
+    description: 'Sfida estrema: PP ristretto (-30%), IA spietata (+30% forza), ultimatum quasi impossibili.',
+    playerPpMult: 0.7,
+    cpuCombatMult: 1.3,
+    cpuOrgRecoveryBonus: 3,
+    cpuGrowthIntervalDays: 14,
+    cpuAggressionMult: 1.5,
+    ultimatumResistancePenalty: 18,
+  },
+};
+
+export const DIFFICULTY_LIST: DifficultyConfig[] = [
+  DIFFICULTY_CONFIGS.recluta,
+  DIFFICULTY_CONFIGS.normale,
+  DIFFICULTY_CONFIGS.veterano,
+  DIFFICULTY_CONFIGS.elite,
+];
+
+export const PP_COSTS = {
+  recruitDivision: 25,
+  improveRelations: 35,
+  propagandaRuling: 65,
+  boostIdeology: 75,
+  stabilizeCountry: 80,
+  warPropaganda: 80,
+  regimeTransition: 120,
+  adoptSubIdeology: 110,
+  ultimatumTerritorio: 75,
+  ultimatumCambioRegime: 105,
+  ultimatumAnnessione: 140,
+  buildNavalShips: 45,
+  navalInvasionLaunch: 30,
+  coastalBombardment: 20,
+} as const;
+
 export type PowerTier =
   | 'superpotenza'
   | 'grande_potenza'
@@ -41,7 +131,7 @@ export type PoliticalActionType =
   | 'regime_transition'
   | 'improve_relations';
 
-export type MapLensMode = 'political' | 'ideology' | 'strength';
+export type MapLensMode = 'political' | 'terrain' | 'ideology' | 'strength';
 
 export type TerrainType =
   | 'pianura'
@@ -51,6 +141,19 @@ export type TerrainType =
   | 'deserto'
   | 'giungla'
   | 'urbano';
+
+export interface TerrainModifierSpec {
+  id: TerrainType;
+  label: string;
+  attackMod: number; // e.g. +0.10 = +10%, -0.30 = -30%
+  defenseMod: number; // e.g. +0.42 = +42%
+  speedPointsPerDay: number; // progress points out of 100 per day
+  speedPctDelta: number; // relative to baseline 30 pts/day, e.g. +15%, -40%
+  orgRecoveryDelta: number; // added to base +5 org/day when resting
+  attritionPerDay: number; // daily attrition casualties when marching/stationed at war
+  mapColor: string;
+  summary: string;
+}
 
 export interface ConscriptionLaw {
   id: ConscriptionLawId;
@@ -82,6 +185,9 @@ export interface FocusEffect {
   justificationSpeedBonus?: number; // e.g. 0.15 = -15% days
   militaryAttackBonus?: number; // e.g. 0.08
   freeDivisions?: number;
+  navalShips?: number;
+  navalDockyards?: number;
+  navalAttackBonus?: number;
 }
 
 export interface FocusNode {
@@ -113,10 +219,30 @@ export interface TechEffect {
   stabilityBonus?: number;
 }
 
+export type TechIconType =
+  | 'infantry'
+  | 'artillery'
+  | 'armor'
+  | 'air'
+  | 'naval'
+  | 'industry'
+  | 'excavation'
+  | 'synthetic'
+  | 'logistics'
+  | 'computing'
+  | 'radar'
+  | 'rocket'
+  | 'atomic';
+
 export interface TechNode {
   id: string;
   domain: TechDomain;
   tier: 1 | 2 | 3 | 4;
+  year: number;
+  iconType: TechIconType;
+  col: number;
+  row: number;
+  specialProject?: boolean;
   title: string;
   subtitle: string;
   description: string;
@@ -175,9 +301,18 @@ export interface Ultimatum {
   createdDay: number;
 }
 
+export interface TileCity {
+  name: string;
+  isCapital?: boolean;
+  vp: number;
+}
+
 export interface ProvinceTile {
   id: string;
   name: string;
+  regionId: string;
+  regionName: string;
+  cities: TileCity[];
   ownerSlug: string;
   controllerSlug: string;
   originalSlug: string;
@@ -187,7 +322,67 @@ export interface ProvinceTile {
   victoryPoints: number;
   territoryValuePct: number; // proportional % of its owner nation's total territorial value (sums to 100 per nation)
   isCapital: boolean;
+  isCoastal?: boolean;
   neighbors: string[];
+}
+
+export interface NavalInvasionOrder {
+  id: string;
+  ownerSlug: string;
+  targetSlug: string;
+  originProvinceId: string;
+  targetProvinceId: string;
+  divisions: number;
+  shipsAssigned: number;
+  daysTotal: number;
+  daysRemaining: number;
+  status: 'preparing' | 'at_sea' | 'landing';
+}
+
+export interface IdeologyStoryChoiceEffect {
+  politicalPower?: number;
+  stability?: number;
+  warSupport?: number;
+  civilianFactories?: number;
+  militaryFactories?: number;
+  navalShips?: number;
+  freeDivisions?: number;
+  researchSpeedBonus?: number;
+  militaryAttackBonus?: number;
+  militaryDefenseBonus?: number;
+  manpowerRateBonus?: number;
+  relationsAllDelta?: number;
+  ideologyShift?: { family: IdeologyFamily; amount: number };
+}
+
+export interface IdeologyStoryChoice {
+  id: string;
+  label: string;
+  outcomeSummary: string;
+  effects: IdeologyStoryChoiceEffect;
+}
+
+export interface IdeologyStoryEvent {
+  id: string;
+  chapterNumber: number;
+  chapterRoman: string;
+  ideologyGroup: 'comunismo' | 'fascismo' | 'nazismo' | 'democrazia' | 'teologismo' | 'altre';
+  ideologyLabel: string;
+  title: string;
+  subtitle: string;
+  narrative: string;
+  choices: IdeologyStoryChoice[];
+}
+
+export interface StoryLogEntry {
+  id: string;
+  day: number;
+  dateLabel: string;
+  chapterRoman: string;
+  ideologyGroup: 'comunismo' | 'fascismo' | 'nazismo' | 'democrazia' | 'teologismo' | 'altre';
+  title: string;
+  choiceLabel: string;
+  outcomeSummary: string;
 }
 
 export interface ArmyUnit {
@@ -317,6 +512,9 @@ export interface NationRuntimeState {
   militaryAttackBonus: number;
   militaryDefenseBonus: number;
   casualtyReductionBonus: number;
+  navalPower: number; // active warships & amphibious squadrons
+  navalDockyards: number; // naval shipyards
+  navalAttackBonus?: number;
 
   // Economy & Research
   civilianFactories: number;
@@ -413,6 +611,7 @@ export interface CustomNationOverride {
 export interface CustomScenarioConfig {
   title?: string;
   era: EraId;
+  difficulty?: GameDifficulty;
   continents: ContinentKey[];
   playerSlug: string;
   nationOverrides: Record<string, CustomNationOverride>;
@@ -444,6 +643,7 @@ export interface CampaignState {
   phase: GamePhase;
   era: EraId;
   theater: TheaterId;
+  difficulty: GameDifficulty;
   customContinents?: ContinentKey[];
   customGeoBounds?: CustomGeoBounds;
   customConfig?: CustomScenarioConfig;
@@ -458,6 +658,7 @@ export interface CampaignState {
   nations: Record<string, NationRuntimeState>;
   provinces: Record<string, ProvinceTile>;
   armies: ArmyUnit[];
+  navalInvasions: NavalInvasionOrder[];
   activeBattles: ProvinceBattle[];
   peaceConference: PeaceConferenceState | null;
   eraMergedSlugs: Record<string, string>; // absorbed modern slug -> era sovereign slug
@@ -466,9 +667,13 @@ export interface CampaignState {
   wars: ActiveWar[];
   ultimatums: Ultimatum[];
   pendingIncomingUltimatum: Ultimatum | null;
+  activeStoryEvent: IdeologyStoryEvent | null;
+  completedStoryIds: string[];
+  storyChronicle: StoryLogEntry[];
   events: CampaignEvent[];
   warsWon: number;
   territoriesAnnexed: number;
+  isTutorial?: boolean;
   endSnapshot: CampaignSnapshot | null;
 }
 
@@ -490,7 +695,7 @@ export const THEATER_OPTIONS: {
     id: 'europa_eurasia',
     label: 'Europa & Eurasia',
     shortLabel: 'Europa & Eurasia',
-    description: 'Europa, Russia/URSS, Turchia/Ottomani, Caucaso e Asia Centrale',
+    description: 'Europa, Nord Africa Mediterraneo, Russia/URSS, Turchia/Ottomani, Caucaso e Asia Centrale',
     viewBox: [535, 58, 360, 215],
   },
   {
@@ -564,34 +769,121 @@ export const GAME_ERA_LABELS: Record<EraId, string> = {
   modern: 'Era Moderna (2025)',
 };
 
+export const TERRAIN_MODIFIERS: Record<TerrainType, TerrainModifierSpec> = {
+  pianura: {
+    id: 'pianura',
+    label: 'Pianura',
+    attackMod: 0.10,
+    defenseMod: 0.0,
+    speedPointsPerDay: 35,
+    speedPctDelta: 15,
+    orgRecoveryDelta: 2,
+    attritionPerDay: 0,
+    mapColor: '#7A9A58',
+    summary: 'Terreno aperto ideale per manovre rapide e offensive corazzate.',
+  },
+  urbano: {
+    id: 'urbano',
+    label: 'Metropoli',
+    attackMod: -0.15,
+    defenseMod: 0.25,
+    speedPointsPerDay: 30,
+    speedPctDelta: 0,
+    orgRecoveryDelta: 1,
+    attritionPerDay: 0,
+    mapColor: '#7E8796',
+    summary: 'Combattimenti casa per casa: penalizza l’attacco ma favorisce la difesa.',
+  },
+  collina: {
+    id: 'collina',
+    label: 'Colline',
+    attackMod: -0.08,
+    defenseMod: 0.15,
+    speedPointsPerDay: 26,
+    speedPctDelta: -12,
+    orgRecoveryDelta: 0,
+    attritionPerDay: 0,
+    mapColor: '#9C8A5B',
+    summary: 'Alture tattiche con buon vantaggio difensivo e marcia moderata.',
+  },
+  foresta: {
+    id: 'foresta',
+    label: 'Foresta',
+    attackMod: -0.12,
+    defenseMod: 0.18,
+    speedPointsPerDay: 24,
+    speedPctDelta: -18,
+    orgRecoveryDelta: 0,
+    attritionPerDay: 0,
+    mapColor: '#3E6B47',
+    summary: 'Fitta copertura boschiva: frena le offensive e protegge le truppe.',
+  },
+  deserto: {
+    id: 'deserto',
+    label: 'Deserto',
+    attackMod: -0.10,
+    defenseMod: 0.05,
+    speedPointsPerDay: 22,
+    speedPctDelta: -22,
+    orgRecoveryDelta: -2,
+    attritionPerDay: 28,
+    mapColor: '#C5A467',
+    summary: 'Clima arido e logistica tesa: logoramento giornaliero e recupero lento.',
+  },
+  giungla: {
+    id: 'giungla',
+    label: 'Giungla',
+    attackMod: -0.20,
+    defenseMod: 0.22,
+    speedPointsPerDay: 20,
+    speedPctDelta: -30,
+    orgRecoveryDelta: -2,
+    attritionPerDay: 36,
+    mapColor: '#25593E',
+    summary: 'Vegetazione impenetrabile: forte malus offensivo, marce lente e logoramento.',
+  },
+  montagna: {
+    id: 'montagna',
+    label: 'Montagna',
+    attackMod: -0.22,
+    defenseMod: 0.35,
+    speedPointsPerDay: 18,
+    speedPctDelta: -35,
+    orgRecoveryDelta: -2,
+    attritionPerDay: 30,
+    mapColor: '#6D6259',
+    summary: 'Fortezza naturale: enorme bonus difensivo ma durissima da assaltare.',
+  },
+};
+
 export const TERRAIN_LABELS: Record<TerrainType, string> = {
-  pianura: 'Pianura',
-  collina: 'Colline',
-  montagna: 'Montagna',
-  foresta: 'Foresta',
-  deserto: 'Deserto',
-  giungla: 'Giungla',
-  urbano: 'Metropoli',
+  pianura: TERRAIN_MODIFIERS.pianura.label,
+  collina: TERRAIN_MODIFIERS.collina.label,
+  montagna: TERRAIN_MODIFIERS.montagna.label,
+  foresta: TERRAIN_MODIFIERS.foresta.label,
+  deserto: TERRAIN_MODIFIERS.deserto.label,
+  giungla: TERRAIN_MODIFIERS.giungla.label,
+  urbano: TERRAIN_MODIFIERS.urbano.label,
 };
 
 export const TERRAIN_MOVE_SPEED: Record<TerrainType, number> = {
-  pianura: 34, // ~3 days per province
-  urbano: 30,
-  collina: 25, // ~4 days
-  foresta: 24,
-  deserto: 20, // ~5 days
-  giungla: 18,
-  montagna: 17, // ~6 days
+  pianura: TERRAIN_MODIFIERS.pianura.speedPointsPerDay,
+  urbano: TERRAIN_MODIFIERS.urbano.speedPointsPerDay,
+  collina: TERRAIN_MODIFIERS.collina.speedPointsPerDay,
+  foresta: TERRAIN_MODIFIERS.foresta.speedPointsPerDay,
+  deserto: TERRAIN_MODIFIERS.deserto.speedPointsPerDay,
+  giungla: TERRAIN_MODIFIERS.giungla.speedPointsPerDay,
+  montagna: TERRAIN_MODIFIERS.montagna.speedPointsPerDay,
 };
 
 export const TERRAIN_DEFENSE_MOD: Record<TerrainType, number> = {
-  pianura: 1.0,
-  urbano: 1.25,
-  collina: 1.15,
-  foresta: 1.15,
-  deserto: 1.05,
-  giungla: 1.22,
-  montagna: 1.38,
+  pianura: 1 + TERRAIN_MODIFIERS.pianura.defenseMod,
+  urbano: 1 + TERRAIN_MODIFIERS.urbano.defenseMod,
+  collina: 1 + TERRAIN_MODIFIERS.collina.defenseMod,
+  foresta: 1 + TERRAIN_MODIFIERS.foresta.defenseMod,
+  deserto: 1 + TERRAIN_MODIFIERS.deserto.defenseMod,
+  giungla: 1 + TERRAIN_MODIFIERS.giungla.defenseMod,
+  montagna: 1 + TERRAIN_MODIFIERS.montagna.defenseMod,
 };
 
 export const POWER_TIER_LABELS: Record<PowerTier, string> = {

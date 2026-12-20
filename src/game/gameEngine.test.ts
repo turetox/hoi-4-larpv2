@@ -4,42 +4,66 @@ import { ALL_STATES } from '../data/allStates';
 import {
   adoptSubIdeology,
   advanceCampaignDay,
+  buildNavalShips,
   calculateUltimatumAcceptance,
   calculateWarJustification,
   callAllyIntoWar,
   canCpuSendUltimatumTo,
+  canLaunchNavalInvasion,
   canResearchTech,
+  cancelResearch,
   changeConscriptionLaw,
+  coastalNavalBombardment,
+  computeDailyPoliticalPowerGain,
   computeNationCapitulationStatus,
   computeRecruitableManpower,
   createCustomCampaign,
   createNewCampaign,
+  createTutorialCampaign,
   declareWar,
+  estimatePathMarchDays,
   evaluateFormableEmpiresForPlayer,
+  evaluateTutorialProgress,
   finalizePeaceConference,
+  findNearestPlayerArmyForProvince,
   findProvincePath,
   formHistoricalEmpire,
   getHistoricalEmpireById,
+  getIdeologyStoryOverview,
+  getNationCoastalProvinces,
   HISTORICAL_EMPIRES,
+  launchNavalInvasion,
   orderAllPlayerArmiesAdvance,
   orderArmyMove,
+  orderMultipleArmiesMove,
   performPoliticalAction,
   pickRandomSetup,
   recruitDivision,
+  resolveIdeologyStoryChoice,
   respondToIncomingUltimatum,
   runCpuPeaceConferenceTurn,
   sendPlayerUltimatum,
   startFocus,
   startResearch,
   startWarJustification,
+  stopArmiesMovement,
   togglePeaceProvinceDemand,
 } from './gameEngine';
 import { buildCustomEmpirePlacement, resolveEmpireProvincesOnMap } from './historicalEmpires';
 import { getResearchSlotsForPower, getTerritorialPositioning } from './worldGeoData';
-import { THEATER_OPTIONS, type TheaterId } from './gameTypes';
+import { PP_COSTS, TERRAIN_MODIFIERS, THEATER_OPTIONS, type TheaterId } from './gameTypes';
 import { MACRO_GROUP_ORDER, SUB_IDEOLOGIES } from './ideologySystem';
 import {
+  buildSaveSlotFromCampaign,
+  GRAPHICS_QUALITY_LIST,
+  hydrateSavedCampaignState,
+  normalizeGameSettings,
+  removeSaveSlotFromList,
+  upsertSaveSlotInList,
+} from './gameSettings';
+import {
   computeCustomGeoBounds,
+  getTheaterProjectionParams,
   getTheaterProjectionScale,
   projectMapLonLat,
   unprojectMapXYToLonLat,
@@ -135,12 +159,27 @@ test('war justification days depend on own strength, enemy strength, both ideolo
 
 test('ultimatum works both Player -> CPU (accept/refuse -> Casus Belli) and CPU -> Player', () => {
   let camp = createNewCampaign(ALL_STATES, 'ww2', 'germania');
-  const estimate = calculateUltimatumAcceptance(
+  camp.nations['germania'].politicalPower = 200;
+  const estMicro = calculateUltimatumAcceptance(
     camp.nations['germania'],
     camp.nations['lussemburgo'],
-    'territorio'
+    'territorio',
+    'normale'
   );
-  assert.ok(estimate.chance > 45, 'Superpower ultimatum to tiny neighbor has high acceptance');
+  const estEqual = calculateUltimatumAcceptance(
+    camp.nations['germania'],
+    camp.nations['francia'],
+    'territorio',
+    'normale'
+  );
+  assert.ok(
+    estMicro.chance > estEqual.chance && estMicro.chance >= 20 && estMicro.chance <= 68,
+    `Superpower ultimatum to microstate must be higher than vs equal power yet capped realistically (got micro=${estMicro.chance}%, equal=${estEqual.chance}%)`
+  );
+  assert.ok(
+    estEqual.chance <= 18,
+    `Ultimatum against major peer power must be strongly resisted (got ${estEqual.chance}%)`
+  );
 
   // Force CPU refusal (rng = 0.99) -> grants immediate Casus Belli
   camp = sendPlayerUltimatum(camp, 'austria', 'territorio');
@@ -204,6 +243,9 @@ test('political consensus, conscription law %, mobilization, focus completion an
   const startMob = camp.nations['italia'].mobilizedRate;
   for (let i = 0; i < 40; i += 1) {
     camp = advanceCampaignDay(camp, () => 0.99);
+    if (camp.activeStoryEvent) {
+      camp = resolveIdeologyStoryChoice(camp, camp.activeStoryEvent.choices[0].id);
+    }
   }
   assert.ok(camp.nations['italia'].completedFocusIds.includes('pol_root'));
   assert.ok(camp.nations['italia'].mobilizedRate > startMob);
@@ -277,6 +319,9 @@ test('physical troops march across land provinces, conquer tiles on entry, and t
   let tileConquered = false;
   for (let d = 0; d < 120; d += 1) {
     camp = advanceCampaignDay(camp, () => 0.45);
+    if (camp.activeStoryEvent) {
+      camp = resolveIdeologyStoryChoice(camp, camp.activeStoryEvent.choices[0].id);
+    }
     if (albProvs.some((ap) => camp.provinces[ap.id]?.controllerSlug !== 'albania')) {
       tileConquered = true;
     }
@@ -1309,4 +1354,675 @@ test('Normal campaign players can conquer target tiles and proclaim a Historical
   assert.equal(romeAfter.alreadyFormed, true);
   assert.equal(romeAfter.canForm, false);
 });
+
+test('coastal detection, naval shipbuilding, coastal bombardment, and amphibious naval invasions work end-to-end', () => {
+  const ww1 = createNewCampaign(ALL_STATES, 'ww1', 'austria', 'europa_eurasia');
+  const ww2 = createNewCampaign(ALL_STATES, 'ww2', 'italia', 'europa_eurasia');
+
+  // Coastal vs landlocked accuracy
+  assert.ok(
+    getNationCoastalProvinces(ww2.provinces, 'italia').length >= 4,
+    'Italy must have multiple coastal ports'
+  );
+  assert.ok(
+    getNationCoastalProvinces(ww2.provinces, 'regno-unito').length >= 3,
+    'UK must have coastal provinces'
+  );
+  assert.equal(
+    getNationCoastalProvinces(ww2.provinces, 'svizzera').length,
+    0,
+    'Switzerland must be strictly landlocked'
+  );
+  assert.equal(
+    getNationCoastalProvinces(ww2.provinces, 'ungheria').length,
+    0,
+    'Hungary in WW2 must be strictly landlocked'
+  );
+  assert.equal(
+    getNationCoastalProvinces(ww2.provinces, 'austria').length,
+    0,
+    'WW2 Austria must be landlocked'
+  );
+  assert.ok(
+    getNationCoastalProvinces(ww1.provinces, 'austria').length >= 1,
+    'WW1 Austro-Hungarian Empire must have Adriatic coastal access'
+  );
+
+  // Shipbuilding
+  let sim = ww2;
+  sim.nations['italia'].politicalPower = 300;
+  const shipsBefore = sim.nations['italia'].navalPower;
+  const yardsBefore = sim.nations['italia'].navalDockyards;
+  sim = buildNavalShips(sim);
+  assert.ok(sim.nations['italia'].navalPower > shipsBefore, 'buildNavalShips adds warships');
+  assert.equal(sim.nations['italia'].navalDockyards, yardsBefore + 1, 'buildNavalShips adds a dockyard');
+
+  // Declare war on Greece and test coastal bombardment + amphibious invasion
+  sim = declareWar(sim, 'italia', 'grecia', true);
+  const itPort = getNationCoastalProvinces(sim.provinces, 'italia')[0]!;
+  const grCoast = getNationCoastalProvinces(sim.provinces, 'grecia')[0]!;
+  assert.ok(itPort && grCoast, 'Both Italy and Greece must have coastal ports');
+
+  // Coastal bombardment weakens enemy org or damages garrison
+  sim.nations['italia'].navalPower = 60;
+  sim = coastalNavalBombardment(sim, grCoast.id);
+  assert.ok(
+    sim.events[0]?.title.includes('Bombardamento Navale'),
+    'Coastal bombardment must log an event'
+  );
+
+  // Launch amphibious naval invasion
+  const check = canLaunchNavalInvasion(sim, itPort.id, grCoast.id, 3);
+  assert.equal(check.allowed, true, `Naval invasion should be allowed: ${check.reason ?? ''}`);
+
+  sim = launchNavalInvasion(sim, itPort.id, grCoast.id, 3);
+  assert.equal(sim.navalInvasions.length, 1, 'Naval invasion order must be queued');
+
+  // Remove Greek garrison on target coast to guarantee clean landing test
+  sim.armies = sim.armies.filter((a) => a.provinceId !== grCoast.id);
+  sim.nations['grecia'].navalPower = 2;
+
+  for (let d = 0; d < 25; d += 1) {
+    sim = advanceCampaignDay(sim, () => 0.45);
+    if (sim.activeStoryEvent) {
+      sim = resolveIdeologyStoryChoice(sim, sim.activeStoryEvent.choices[0].id);
+    }
+    if (sim.provinces[grCoast.id]?.controllerSlug === 'italia') break;
+  }
+
+  assert.equal(
+    sim.provinces[grCoast.id]?.controllerSlug,
+    'italia',
+    'Successful amphibious naval invasion must establish a coastal beachhead'
+  );
+  assert.ok(
+    sim.armies.some((a) => a.ownerSlug === 'italia' && a.provinceId === grCoast.id),
+    'Landing troops must physically spawn on the conquered enemy coastal province'
+  );
+});
+
+test('unified focus tree combines political, industrial, and naval branches on one grid with zero overlapping coordinates', () => {
+  const camp = createNewCampaign(ALL_STATES, 'ww2', 'italia', 'world');
+  const seen = new Set<string>();
+  let hasPol = false;
+  let hasInd = false;
+  let hasNaval = false;
+
+  for (const node of camp.playerFocusTree) {
+    const key = `${node.col}:${node.row}`;
+    assert.equal(seen.has(key), false, `Focus node ${node.id} overlaps coordinate ${key}`);
+    seen.add(key);
+    if (node.category === 'political') hasPol = true;
+    if (node.category === 'industrial') hasInd = true;
+    if (node.effects.navalShips || node.effects.navalDockyards || node.effects.navalAttackBonus) {
+      hasNaval = true;
+    }
+  }
+  assert.equal(hasPol, true);
+  assert.equal(hasInd, true);
+  assert.equal(hasNaval, true, 'Unified focus tree must include the Naval & Amphibious branch');
+});
+
+test('ideology-driven branching narrative triggers tailored stories per ideology and records chronicle decisions', () => {
+  const scenarios: Array<{ slug: string; expectedGroup: string }> = [
+    { slug: 'russia', expectedGroup: 'comunismo' },
+    { slug: 'italia', expectedGroup: 'fascismo' },
+    { slug: 'germania', expectedGroup: 'nazismo' },
+    { slug: 'francia', expectedGroup: 'democrazia' },
+  ];
+
+  const titles = new Set<string>();
+  for (const sc of scenarios) {
+    let sim = createNewCampaign(ALL_STATES, 'ww2', sc.slug, 'europa_eurasia');
+    const overview = getIdeologyStoryOverview(sim);
+    assert.equal(overview.ideologyGroup, sc.expectedGroup);
+    assert.equal(overview.totalCount, 4);
+
+    // Advance days until Chapter 1 triggers
+    for (let d = 0; d < 12; d += 1) {
+      sim = advanceCampaignDay(sim, () => 0.99);
+      if (sim.activeStoryEvent) break;
+    }
+
+    assert.ok(sim.activeStoryEvent, `${sc.slug} (${sc.expectedGroup}) must trigger Chapter 1 story`);
+    assert.equal(sim.activeStoryEvent!.ideologyGroup, sc.expectedGroup);
+    assert.ok(sim.activeStoryEvent!.choices.length >= 2);
+    titles.add(sim.activeStoryEvent!.title);
+
+    const choice = sim.activeStoryEvent!.choices[0];
+    sim = resolveIdeologyStoryChoice(sim, choice.id);
+    assert.equal(sim.activeStoryEvent, null, 'Resolving choice clears active story modal');
+    assert.equal(sim.storyChronicle.length, 1, 'Choice is logged to storyChronicle');
+    assert.equal(sim.completedStoryIds.length, 1);
+  }
+  assert.equal(titles.size, 4, 'Each ideology macro-group must have its own distinct Chapter 1 narrative');
+
+  // Also test Theology arc (Vatican in Modern era)
+  let vat = createNewCampaign(ALL_STATES, 'modern', 'citta-del-vaticano', 'europa_eurasia');
+  assert.equal(getIdeologyStoryOverview(vat).ideologyGroup, 'teologismo');
+  for (let d = 0; d < 12; d += 1) {
+    vat = advanceCampaignDay(vat, () => 0.99);
+    if (vat.activeStoryEvent) break;
+  }
+  assert.equal(vat.activeStoryEvent?.ideologyGroup, 'teologismo');
+});
+
+test('PP economy is slower and more deliberate, difficulty scales mechanics, and ultimatums are much harder', () => {
+  const easy = createNewCampaign(ALL_STATES, 'ww2', 'italia', 'europa_eurasia', 'recluta');
+  const normal = createNewCampaign(ALL_STATES, 'ww2', 'italia', 'europa_eurasia', 'normale');
+  const elite = createNewCampaign(ALL_STATES, 'ww2', 'italia', 'europa_eurasia', 'elite');
+
+  // Rebalanced PP daily gain
+  const gainEasy = computeDailyPoliticalPowerGain(easy, easy.nations['italia']);
+  const gainNormal = computeDailyPoliticalPowerGain(normal, normal.nations['italia']);
+  const gainElite = computeDailyPoliticalPowerGain(elite, elite.nations['italia']);
+
+  assert.ok(gainEasy > gainNormal && gainNormal > gainElite, 'Difficulty must scale daily PP gain');
+  assert.ok(
+    gainNormal <= 1.25 && gainNormal >= 0.4,
+    `Normal daily PP gain must be paced slowly (got ${gainNormal.toFixed(2)}/day)`
+  );
+  assert.ok(PP_COSTS.ultimatumTerritorio >= 70 && PP_COSTS.ultimatumAnnessione >= 130);
+
+  // Much harder ultimatum acceptance across demands and difficulties
+  const normalTerr = calculateUltimatumAcceptance(
+    normal.nations['germania'],
+    normal.nations['austria'],
+    'territorio',
+    'normale'
+  );
+  const normalAnnex = calculateUltimatumAcceptance(
+    normal.nations['germania'],
+    normal.nations['austria'],
+    'annessione',
+    'normale'
+  );
+  const eliteTerr = calculateUltimatumAcceptance(
+    elite.nations['germania'],
+    elite.nations['austria'],
+    'territorio',
+    'elite'
+  );
+  assert.ok(normalAnnex.chance <= 35, `Annexation ultimatum must be capped <= 35% (got ${normalAnnex.chance}%)`);
+  assert.ok(normalAnnex.chance < normalTerr.chance, 'Annexation must be harder than territory demand');
+  assert.ok(eliteTerr.chance <= normalTerr.chance, 'Elite difficulty must make ultimatums harder');
+});
+
+test('smarter CPU AI grows its military, navy, and technologies strategically over time', () => {
+  let sim = createNewCampaign(ALL_STATES, 'ww2', 'svizzera', 'europa_eurasia', 'veterano');
+  const deBefore = sim.nations['germania'];
+  const initialDivs = deBefore.divisions;
+  const initialShips = deBefore.navalPower;
+  const initialTechs = deBefore.completedTechIds.length;
+
+  for (let d = 0; d < 95; d += 1) {
+    sim = advanceCampaignDay(sim, () => 0.18);
+    if (sim.activeStoryEvent) {
+      sim = resolveIdeologyStoryChoice(sim, sim.activeStoryEvent.choices[0].id);
+    }
+  }
+
+  const deAfter = sim.nations['germania'];
+  assert.ok(
+    deAfter.divisions > initialDivs ||
+      deAfter.navalPower > initialShips ||
+      deAfter.completedTechIds.length > initialTechs,
+    'CPU major power must actively recruit divisions, expand fleet, or research techs over 95 days'
+  );
+});
+
+test('terrain modifiers affect movement speed, attack/defense balance, org recovery, and harsh-terrain attrition', () => {
+  assert.ok(TERRAIN_MODIFIERS.pianura.attackMod > 0, 'Plains must grant an attack bonus');
+  assert.ok(TERRAIN_MODIFIERS.montagna.attackMod < 0, 'Mountains must impose an attack malus');
+  assert.ok(
+    TERRAIN_MODIFIERS.montagna.defenseMod > TERRAIN_MODIFIERS.pianura.defenseMod,
+    'Mountains must grant significantly stronger defense than plains'
+  );
+  assert.ok(
+    TERRAIN_MODIFIERS.montagna.attritionPerDay > 0 && TERRAIN_MODIFIERS.deserto.attritionPerDay > 0,
+    'Harsh terrains must inflict supply attrition'
+  );
+
+  // Compare marching speed & attrition across Plains vs Mountain tiles
+  const campPlains = createNewCampaign(ALL_STATES, 'ww2', 'italia', 'europa_eurasia', 'normale');
+  const playerArmies = campPlains.armies.filter((a) => a.ownerSlug === 'italia');
+  const army = playerArmies[0];
+  const startProv = campPlains.provinces[army.provinceId];
+  const neighborId = startProv.neighbors.find((nid) => campPlains.provinces[nid]?.ownerSlug === 'italia');
+  assert.ok(neighborId, 'Italy must have an adjacent domestic province for terrain test');
+
+  const plainsSim = {
+    ...campPlains,
+    provinces: {
+      ...campPlains.provinces,
+      [neighborId]: { ...campPlains.provinces[neighborId], terrain: 'pianura' as const },
+    },
+  };
+  const mtnSim = {
+    ...campPlains,
+    provinces: {
+      ...campPlains.provinces,
+      [neighborId]: { ...campPlains.provinces[neighborId], terrain: 'montagna' as const },
+    },
+  };
+
+  const plainsDays = estimatePathMarchDays(plainsSim.provinces, [neighborId]);
+  const mtnDays = estimatePathMarchDays(mtnSim.provinces, [neighborId]);
+  assert.ok(mtnDays > plainsDays, `Mountains (${mtnDays}d) must take longer to march than Plains (${plainsDays}d)`);
+
+  const orderedPlains = orderArmyMove(plainsSim, army.id, neighborId);
+  const orderedMtn = orderArmyMove(mtnSim, army.id, neighborId);
+  const nextPlains = advanceCampaignDay(orderedPlains, () => 0.5);
+  const nextMtn = advanceCampaignDay(orderedMtn, () => 0.5);
+
+  const pUnit = nextPlains.armies.find((a) => a.id === army.id)!;
+  const mUnit = nextMtn.armies.find((a) => a.id === army.id)!;
+  assert.ok(
+    pUnit.moveProgress > mUnit.moveProgress,
+    `Plains march progress (${pUnit.moveProgress}) must exceed Mountain (${mUnit.moveProgress})`
+  );
+  assert.ok(
+    nextMtn.nations['italia'].casualties > nextPlains.nations['italia'].casualties,
+    'Marching into Mountain terrain must incur harsh-terrain attrition casualties'
+  );
+});
+
+test('simplified multi-army controls move multiple armies together, stop them, and locate nearest idle army', () => {
+  const camp = createNewCampaign(ALL_STATES, 'ww2', 'italia', 'europa_eurasia', 'normale');
+  const myArmies = camp.armies.filter((a) => a.ownerSlug === 'italia');
+  assert.ok(myArmies.length >= 2, 'Italy must start with at least 2 army stacks');
+
+  const targetProv = Object.values(camp.provinces).find(
+    (p) => p.ownerSlug === 'italia' && p.id !== myArmies[0].provinceId
+  );
+  assert.ok(targetProv, 'Must find a target Italian province');
+
+  // Nearest army lookup
+  const nearest = findNearestPlayerArmyForProvince(camp, targetProv.id);
+  assert.ok(nearest && nearest.ownerSlug === 'italia', 'Nearest player army lookup must return a valid Italian army');
+
+  // Order ALL player armies simultaneously to targetProv
+  const allIds = myArmies.map((a) => a.id);
+  const moving = orderMultipleArmiesMove(camp, allIds, targetProv.id);
+  const movedCount = moving.armies.filter(
+    (a) => a.ownerSlug === 'italia' && (a.provinceId === targetProv.id || a.path.length > 0)
+  ).length;
+  assert.equal(movedCount, myArmies.length, 'Every selected army must either be at destination or marching toward it');
+
+  // Stop all armies immediately
+  const stopped = stopArmiesMovement(moving, allIds);
+  const stillMoving = stopped.armies.filter((a) => a.ownerSlug === 'italia' && a.path.length > 0).length;
+  assert.equal(stillMoving, 0, 'stopArmiesMovement must halt all selected player armies');
+});
+
+test('playable interactive tutorial campaign configures Casus Belli and advances step-by-step on real player actions', () => {
+  let tut = createTutorialCampaign(ALL_STATES);
+  assert.equal(tut.isTutorial, true);
+  assert.equal(tut.isSimPaused, true);
+  assert.equal(tut.difficulty, 'recluta');
+  assert.ok(tut.nations[tut.playerSlug].politicalPower >= 140, 'Tutorial starts with ample PP');
+
+  const emptySignals = {
+    armyMovedByPlayer: false,
+    terrainLensVisited: false,
+    diplomacyTargetOpened: false,
+    skippedStepIds: [],
+  };
+
+  let progress = evaluateTutorialProgress(tut, emptySignals);
+  assert.equal(progress.completedCount, 0);
+  assert.equal(progress.activeStep?.id, 'tut_focus');
+  assert.ok(progress.recommendedTargetSlug, 'Tutorial must provide a recommended nearby target');
+  assert.ok(
+    (tut.nations[tut.playerSlug].casusBelliTargets[progress.recommendedTargetSlug!] ?? 0) > 0,
+    'Tutorial must pre-grant a ready Casus Belli on the recommended target'
+  );
+
+  // Step 1: Start a focus -> advances automatically to tut_research
+  tut = startFocus(tut, 'pol_root');
+  progress = evaluateTutorialProgress(tut, emptySignals);
+  assert.equal(progress.completedCount, 1);
+  assert.equal(progress.activeStep?.id, 'tut_research');
+
+  // Step 2: Start research -> advances automatically to tut_move_army
+  const firstTech = tut.techTree.find((t) => canResearchTech(tut, t).allowed);
+  assert.ok(firstTech, 'Tutorial must have an available technology');
+  tut = startResearch(tut, firstTech.id);
+  progress = evaluateTutorialProgress(tut, emptySignals);
+  assert.equal(progress.completedCount, 2);
+  assert.equal(progress.activeStep?.id, 'tut_move_army');
+
+  // Step 3 & 4: Move army + visit Terrain Lens -> advances to tut_war
+  const nextSignals = { ...emptySignals, armyMovedByPlayer: true, terrainLensVisited: true };
+  progress = evaluateTutorialProgress(tut, nextSignals);
+  assert.equal(progress.completedCount, 4);
+  assert.equal(progress.activeStep?.id, 'tut_war');
+
+  // Step 5: Declare war using pre-granted Casus Belli -> advances to tut_conquer
+  tut = declareWar(tut, tut.playerSlug, progress.recommendedTargetSlug!);
+  progress = evaluateTutorialProgress(tut, nextSignals);
+  assert.equal(progress.completedCount, 5);
+  assert.equal(progress.activeStep?.id, 'tut_conquer');
+});
+
+test('non-world geographic theaters use conformal Web Mercator (0% local stretching) with exact lon/lat round-trip', () => {
+  const regionalTheaters: TheaterId[] = [
+    'europa_eurasia',
+    'nord_america',
+    'sud_america',
+    'asia',
+    'medio_oriente',
+    'africa',
+  ];
+
+  const eps = 0.25;
+  for (const theater of regionalTheaters) {
+    const params = getTheaterProjectionParams(theater);
+    assert.equal(params.isConformal, true, `Theater ${theater} must use conformal projection`);
+
+    // Check true local conformality (1 km EW === 1 km NS) at 3 distinct latitudes inside [-60°, +60°]
+    const latMin = Math.max(-54, params.bounds.minLat + 4);
+    const latMax = Math.min(60, params.bounds.maxLat - 4);
+    const sampleLats = [latMin, (latMin + latMax) / 2, latMax];
+    const midLon = (params.bounds.minLon + params.bounds.maxLon) / 2;
+
+    for (const lat of sampleLats) {
+      const [x0, y0] = projectMapLonLat(midLon, lat, theater);
+      const [xMinus] = projectMapLonLat(midLon - eps / 2, lat, theater);
+      const [xPlus] = projectMapLonLat(midLon + eps / 2, lat, theater);
+      const [, yMinus] = projectMapLonLat(midLon, lat - eps / 2, theater);
+      const [, yPlus] = projectMapLonLat(midLon, lat + eps / 2, theater);
+      const dxPerKmScale = (xPlus - xMinus) / Math.cos((lat * Math.PI) / 180);
+      const dyPerKmScale = yMinus - yPlus;
+      const localAspect = dxPerKmScale / dyPerKmScale;
+      assert.ok(
+        Math.abs(localAspect - 1) < 0.01,
+        `Theater ${theater} at lat=${lat.toFixed(1)}° must have 0% local stretch (got localAspect=${localAspect.toFixed(4)})`
+      );
+
+      // Exact round-trip unprojection
+      const [lon2, lat2] = unprojectMapXYToLonLat(x0, y0, theater);
+      assert.ok(
+        Math.abs(lon2 - midLon) < 0.02 && Math.abs(lat2 - lat) < 0.02,
+        `Theater ${theater} unproject(project) must match (${midLon},${lat}) vs (${lon2},${lat2})`
+      );
+    }
+
+    // Also test round-trip above the 64° C1 polar knee (e.g. Northern Eurasia at 69°N)
+    if (params.bounds.maxLat >= 68) {
+      const [hx, hy] = projectMapLonLat(midLon, 69, theater);
+      const [hlon, hlat] = unprojectMapXYToLonLat(hx, hy, theater);
+      assert.ok(
+        Math.abs(hlon - midLon) < 0.02 && Math.abs(hlat - 69) < 0.02,
+        `Theater ${theater} high-latitude round-trip must be exact (got ${hlon},${hlat})`
+      );
+    }
+  }
+});
+
+test('Europa & Eurasia includes Mediterranean North Africa across WW1, WW2, and Modern without Sub-Saharan leakage', () => {
+  // 1. Modern: all 5 sovereign Mediterranean North Africa nations included
+  const euMod = createNewCampaign(ALL_STATES, 'modern', 'italia', 'europa_eurasia');
+  for (const slug of ['marocco', 'algeria', 'tunisia', 'libia', 'egitto']) {
+    assert.ok(euMod.nations[slug], `Modern europa_eurasia must include ${slug}`);
+    const tiles = Object.values(euMod.provinces).filter((p) => p.ownerSlug === slug);
+    assert.ok(tiles.length >= 1, `Modern europa_eurasia ${slug} must have real map tiles`);
+  }
+  assert.equal(euMod.nations['nigeria'], undefined, 'Modern europa_eurasia must NOT include Sub-Saharan Nigeria');
+  assert.equal(euMod.nations['sudafrica'], undefined, 'Modern europa_eurasia must NOT include South Africa');
+
+  // 2. WW1 (1911): French Maghreb + British Egypt + Ottoman Libya — NO Sub-Saharan Africa or Madagascar!
+  const euWw1 = createNewCampaign(ALL_STATES, 'ww1', 'italia', 'europa_eurasia');
+  assert.ok(euWw1.nations['africa-francese'], 'WW1 europa_eurasia must include Africa Francese (Maghreb)');
+  assert.ok(euWw1.nations['egitto-britannico'], 'WW1 europa_eurasia must include Egitto Britannico');
+  assert.equal(euWw1.nations['africa-italiana'], undefined, 'WW1 europa_eurasia must NOT include Eritrea/Somalia (Africa Orientale Italiana)');
+  assert.equal(euWw1.nations['congo-belga'], undefined, 'WW1 europa_eurasia must NOT include Congo Belga');
+
+  // Verify every tile of Africa Francese & Egitto Britannico in WW1 Eurasia stays in North Africa (lat >= 18°N)
+  for (const slug of ['africa-francese', 'egitto-britannico']) {
+    const tiles = Object.values(euWw1.provinces).filter((p) => p.ownerSlug === slug);
+    assert.ok(tiles.length >= 2, `WW1 europa_eurasia ${slug} must have Mediterranean North Africa tiles`);
+    for (const t of tiles) {
+      const [, lat] = unprojectMapXYToLonLat(t.center[0], t.center[1], 'europa_eurasia');
+      assert.ok(
+        lat >= 18,
+        `WW1 europa_eurasia ${slug} tile "${t.name}" must stay in Mediterranean North Africa (lat=${lat.toFixed(1)}°)`
+      );
+    }
+  }
+
+  // 3. WW2 (1936): French Maghreb + Italian Libya + British Egypt — NO Sub-Saharan Africa, Sudan, Eritrea, Somalia!
+  const euWw2 = createNewCampaign(ALL_STATES, 'ww2', 'italia', 'europa_eurasia');
+  assert.ok(euWw2.nations['africa-francese'], 'WW2 europa_eurasia must include Africa Francese (Maghreb)');
+  assert.ok(euWw2.nations['africa-italiana'], 'WW2 europa_eurasia must include Africa Italiana (Libia)');
+  assert.ok(euWw2.nations['egitto-britannico'], 'WW2 europa_eurasia must include Egitto Britannico');
+  for (const slug of ['africa-francese', 'africa-italiana', 'egitto-britannico']) {
+    const tiles = Object.values(euWw2.provinces).filter((p) => p.ownerSlug === slug);
+    assert.ok(tiles.length >= 2, `WW2 europa_eurasia ${slug} must have Mediterranean North Africa tiles`);
+    for (const t of tiles) {
+      const [, lat] = unprojectMapXYToLonLat(t.center[0], t.center[1], 'europa_eurasia');
+      assert.ok(
+        lat >= 18,
+        `WW2 europa_eurasia ${slug} tile "${t.name}" must stay in Mediterranean North Africa (lat=${lat.toFixed(1)}°)`
+      );
+    }
+  }
+});
+
+test('every state has real geographic regions, sub-tiles with cities, and higher Victory Points on its capital tile', () => {
+  const camp = createNewCampaign(ALL_STATES, 'ww2', 'italia', 'europa_eurasia', 'normale');
+  const allTiles = Object.values(camp.provinces);
+  assert.ok(allTiles.length > 100, 'Expected rich subdivided tiles across Eurasia');
+
+  for (const tile of allTiles) {
+    assert.ok(tile.regionId && tile.regionId.length > 0, `Tile ${tile.id} missing regionId`);
+    assert.ok(tile.regionName && tile.regionName.length > 0, `Tile ${tile.id} missing regionName`);
+    assert.ok(
+      Array.isArray(tile.cities) && tile.cities.length >= 1,
+      `Tile ${tile.id} (${tile.name}) must contain at least 1 real city`
+    );
+    assert.ok(tile.victoryPoints >= 1, `Tile ${tile.id} must have >= 1 victory point`);
+  }
+
+  const italyTiles = allTiles.filter((t) => t.ownerSlug === 'italia');
+  const italyRegions = new Set(italyTiles.map((t) => t.regionName));
+  assert.ok(italyRegions.size >= 5, `Italy must have >= 5 distinct real regions (got ${italyRegions.size})`);
+  assert.ok(
+    italyTiles.length > italyRegions.size,
+    `Italy must have sub-tiles inside real regions (tiles=${italyTiles.length}, regions=${italyRegions.size})`
+  );
+
+  const romaCap = italyTiles.find((t) => t.isCapital);
+  assert.ok(romaCap, 'Italy must have a capital tile');
+  const maxNonCapItalyVp = Math.max(
+    ...italyTiles.filter((t) => !t.isCapital).map((t) => t.victoryPoints)
+  );
+  assert.ok(
+    romaCap.victoryPoints > maxNonCapItalyVp,
+    `Capital tile (${romaCap.name}: ${romaCap.victoryPoints} PV) must be worth strictly more VP than every non-capital tile (max ${maxNonCapItalyVp} PV)`
+  );
+
+  const sa = createNewCampaign(ALL_STATES, 'ww2', 'brasile', 'sud_america', 'normale');
+  const brTiles = Object.values(sa.provinces).filter((t) => t.ownerSlug === 'brasile');
+  const brCap = brTiles.find((t) => t.isCapital);
+  assert.ok(brCap, 'Brazil must have a capital tile');
+  const brMaxNonCap = Math.max(...brTiles.filter((t) => !t.isCapital).map((t) => t.victoryPoints));
+  assert.ok(
+    brCap.victoryPoints > brMaxNonCap,
+    `Brazil capital (${brCap.victoryPoints} PV) must beat max non-capital (${brMaxNonCap} PV)`
+  );
+});
+
+test('HOI4 research tree includes years, equipment icons, special projects wing, and supports cancelResearch', () => {
+  let camp = createNewCampaign(ALL_STATES, 'ww2', 'italia', 'europa_eurasia', 'normale');
+  assert.ok(camp.techTree.length >= 18, `Expected expanded HOI4 tech tree (got ${camp.techTree.length})`);
+
+  for (const tech of camp.techTree) {
+    assert.ok(tech.year >= 1936 && tech.year <= 1946, `WW2 tech ${tech.id} year out of range: ${tech.year}`);
+    assert.ok(tech.iconType && tech.iconType.length > 0, `Tech ${tech.id} missing iconType`);
+  }
+
+  const specialProjects = camp.techTree.filter((t) => t.specialProject);
+  assert.ok(specialProjects.length >= 2, 'Scientific tree must include Atomic & Rocket Special Projects');
+
+  camp = startResearch(camp, 'tech_mil_1');
+  assert.equal(camp.nations['italia'].activeResearch.length, 1);
+
+  camp = cancelResearch(camp, 'tech_mil_1');
+  assert.equal(camp.nations['italia'].activeResearch.length, 0, 'cancelResearch must free the active slot');
+});
+
+test('every nation uses authentic real region names and every real region contains multiple internal sub-tiles', () => {
+  const euMod = createNewCampaign(ALL_STATES, 'modern', 'italia', 'europa_eurasia', 'normale');
+  const allTiles = Object.values(euMod.provinces);
+
+  // 1. Zero fake "Regione di ..." or "<Country> Settentrionale/Meridionale/Orientale" compass region names
+  for (const t of allTiles) {
+    assert.ok(
+      !t.regionName.startsWith('Regione di '),
+      `Tile ${t.id} (${t.ownerSlug}) must use a real region name, not "${t.regionName}"`
+    );
+    const ownerName = euMod.nations[t.ownerSlug]?.name ?? '';
+    for (const badSuffix of ['Settentrionale', 'Meridionale', 'Orientale']) {
+      if (ownerName && t.regionName === `${ownerName} ${badSuffix}`) {
+        assert.fail(`Tile ${t.id} (${t.ownerSlug}) used fake compass region name "${t.regionName}"`);
+      }
+    }
+  }
+
+  // 2. Check authentic real administrative region names & >= 2 internal tiles inside EVERY primary real region
+  const expectedRealRegionsBySlug: Record<string, string[]> = {
+    italia: ['Lazio', 'Lombardia', 'Piemonte', 'Toscana', 'Veneto', 'Campania', 'Sicilia', 'Sardegna', 'Puglia', 'Emilia-Romagna', 'Marche', 'Umbria'],
+    francia: ['Île-de-France', 'Normandia', 'Bretagna', 'Occitania', 'Nuova Aquitania', 'Provenza-Alpi-Costa Azzurra', 'Grande Est'],
+    germania: ['Brandeburgo', 'Baviera', 'Bassa Sassonia', 'Renania Settentrionale-Vestfalia', 'Baden-Württemberg', 'Sassonia', 'Assia'],
+    spagna: ['Comunità di Madrid', 'Catalogna', 'Andalusia', 'Galizia', 'Aragona', 'Castiglia e León'],
+    russia: ['Oblast’ di Mosca', 'Oblast’ di Leningrado', 'Oblast’ di Sverdlovsk', 'Oblast’ di Novosibirsk', 'Tatarstan'],
+    egitto: ['Basso Egitto', 'Alto Egitto', 'Sinai'],
+    polonia: ['Masovia', 'Piccola Polonia'],
+    grecia: ['Attica', 'Macedonia'],
+  };
+
+  for (const [slug, expectedRegions] of Object.entries(expectedRealRegionsBySlug)) {
+    const tiles = allTiles.filter((t) => t.ownerSlug === slug);
+    const byRegion = new Map<string, typeof tiles>();
+    for (const t of tiles) {
+      const list = byRegion.get(t.regionName) ?? [];
+      list.push(t);
+      byRegion.set(t.regionName, list);
+    }
+
+    for (const regName of expectedRegions) {
+      const regTiles = byRegion.get(regName);
+      assert.ok(
+        regTiles && regTiles.length >= 2,
+        `${slug} real region "${regName}" must exist and contain >= 2 internal tiles (got ${regTiles?.length ?? 0}; available: ${[...byRegion.keys()].join(', ')})`
+      );
+      // All tiles in that region share the same regionId
+      const uniqueRegIds = new Set(regTiles.map((rt) => rt.regionId));
+      assert.equal(
+        uniqueRegIds.size,
+        1,
+        `${slug} tiles in region "${regName}" must share a single regionId`
+      );
+    }
+  }
+
+  // 3. Verify total tiles >> total regions in major states (proving multi-tile subdivision inside real regions)
+  for (const slug of ['italia', 'francia', 'germania', 'spagna', 'russia', 'egitto']) {
+    const tiles = allTiles.filter((t) => t.ownerSlug === slug);
+    const regions = new Set(tiles.map((t) => t.regionId));
+    assert.ok(
+      tiles.length >= regions.size * 1.8,
+      `${slug} must have ~2+ tiles per real region (tiles=${tiles.length}, regions=${regions.size})`
+    );
+  }
+});
+
+test('deeper subdivisions split regions even further and assign real cities to EVERY single division', () => {
+  const euMod = createNewCampaign(ALL_STATES, 'modern', 'italia', 'europa_eurasia', 'normale');
+  const allTiles = Object.values(euMod.provinces);
+
+  // 1. Every single division/tile MUST have >= 1 real named city with VP >= 1
+  for (const tile of allTiles) {
+    assert.ok(
+      Array.isArray(tile.cities) && tile.cities.length >= 1,
+      `Division tile ${tile.id} (${tile.ownerSlug} / ${tile.regionName}) must contain at least 1 city`
+    );
+    for (const c of tile.cities) {
+      assert.ok(c.name.trim().length >= 2, `City name must be non-empty on tile ${tile.id}`);
+      assert.ok(c.vp >= 1, `City ${c.name} on tile ${tile.id} must have >= 1 VP`);
+    }
+  }
+
+  // 2. Verify deeper subdivision density (significantly finer than the old 2-tile baseline)
+  const itTiles = allTiles.filter((t) => t.ownerSlug === 'italia');
+  const frTiles = allTiles.filter((t) => t.ownerSlug === 'francia');
+  const deTiles = allTiles.filter((t) => t.ownerSlug === 'germania');
+  const roTiles = allTiles.filter((t) => t.ownerSlug === 'romania');
+  assert.ok(itTiles.length >= 42, `Italy must have >= 42 fine sub-tile divisions (got ${itTiles.length})`);
+  assert.ok(frTiles.length >= 36, `France must have >= 36 fine sub-tile divisions (got ${frTiles.length})`);
+  assert.ok(deTiles.length >= 30, `Germany must have >= 30 fine sub-tile divisions (got ${deTiles.length})`);
+  assert.ok(roTiles.length >= 14, `Romania must have >= 14 fine sub-tile divisions (got ${roTiles.length})`);
+
+  // 3. Verify Lombardia & Baviera split into 4+ organic divisions with real regional cities
+  const lombardiaTiles = itTiles.filter((t) => t.regionName === 'Lombardia');
+  assert.ok(lombardiaTiles.length >= 4, `Lombardia should split into >= 4 divisions (got ${lombardiaTiles.length})`);
+  const bavieraTiles = deTiles.filter((t) => t.regionName === 'Baviera');
+  assert.ok(bavieraTiles.length >= 4, `Baviera should split into >= 4 divisions (got ${bavieraTiles.length})`);
+
+  // 4. Verify Romania's Valacchia keeps authentic Wallachian cities (no Cluj/Timișoara bleed)
+  const valacchiaCities = roTiles
+    .filter((t) => t.regionName === 'Valacchia')
+    .flatMap((t) => t.cities.map((c) => c.name));
+  assert.ok(valacchiaCities.includes('Bucarest'), 'Valacchia must contain Bucarest');
+  assert.ok(!valacchiaCities.includes('Cluj-Napoca'), 'Valacchia must not contain Cluj-Napoca');
+
+  // 5. Verify zero duplicate primary cities inside Yugoslavia, Bulgaria, and Italy
+  const ww2Eur = createNewCampaign(ALL_STATES, 'ww2', 'italia', 'europa_eurasia', 'normale');
+  for (const checkSlug of ['italia', 'jugoslavia', 'bulgaria']) {
+    const nationTiles = Object.values(ww2Eur.provinces).filter((p) => p.ownerSlug === checkSlug);
+    const seenPrimary = new Set<string>();
+    for (const tile of nationTiles) {
+      const primaryCity = tile.cities[0]?.name.toLowerCase();
+      assert.ok(primaryCity, `${checkSlug} tile ${tile.id} must have a primary city`);
+      assert.ok(
+        !seenPrimary.has(primaryCity),
+        `${checkSlug} must not repeat primary city "${tile.cities[0].name}" across divisions`
+      );
+      seenPrimary.add(primaryCity);
+    }
+  }
+});
+
+test('game settings normalization and multi-slot save/load helpers work deterministically', () => {
+  assert.equal(GRAPHICS_QUALITY_LIST.length, 4);
+  assert.deepEqual(normalizeGameSettings(null), { graphicsQuality: 'high', muted: false });
+  assert.deepEqual(normalizeGameSettings({ graphicsQuality: 'ultra', muted: true }), {
+    graphicsQuality: 'ultra',
+    muted: true,
+  });
+  assert.deepEqual(normalizeGameSettings({ graphicsQuality: 'invalid', muted: 'nope' }), {
+    graphicsQuality: 'high',
+    muted: false,
+  });
+
+  const camp = createNewCampaign(ALL_STATES, 'ww2', 'italia', 'europa_eurasia', 'veterano');
+  const slot1 = buildSaveSlotFromCampaign(camp, { id: 'slot_1', savedAt: 1000 });
+  const slot2 = buildSaveSlotFromCampaign(camp, { id: 'slot_2', savedAt: 2000, isAutoSave: true });
+  let list = upsertSaveSlotInList([], slot1);
+  list = upsertSaveSlotInList(list, slot2);
+  assert.equal(list.length, 2);
+  assert.equal(list[0].id, 'slot_2', 'Most recent save slot must appear first');
+
+  const hydrated = hydrateSavedCampaignState(JSON.parse(JSON.stringify(slot1.state)));
+  assert.ok(hydrated && hydrated.playerSlug === 'italia' && hydrated.difficulty === 'veterano');
+
+  list = removeSaveSlotFromList(list, 'slot_1');
+  assert.equal(list.length, 1);
+  assert.equal(list[0].id, 'slot_2');
+});
+
+
+
+
 

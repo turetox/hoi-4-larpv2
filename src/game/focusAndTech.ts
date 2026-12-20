@@ -446,7 +446,7 @@ export function generateNationFocusTree(state: StateRecord, era: EraId): FocusNo
     col: Math.floor((branches.length - 1) / 2),
     row: 0,
     effects: {
-      politicalPower: 120,
+      politicalPower: 60,
       stability: 4,
     },
   });
@@ -483,7 +483,7 @@ export function generateNationFocusTree(state: StateRecord, era: EraId): FocusNo
       col: idx,
       row: 1,
       effects: {
-        politicalPower: 60,
+        politicalPower: 30,
         ideologyShift: { family: branch.family, amount: 18 },
         warSupport: isAggro ? 8 : 2,
         stability: isAggro ? -2 : 6,
@@ -545,7 +545,7 @@ export function generateNationFocusTree(state: StateRecord, era: EraId): FocusNo
             justificationSpeedBonus: 0.2,
             militaryAttackBonus: 0.08,
             freeDivisions: 3,
-            politicalPower: 80,
+            politicalPower: 45,
           }
         : {
             setRulingIdeology: branch.family,
@@ -554,12 +554,13 @@ export function generateNationFocusTree(state: StateRecord, era: EraId): FocusNo
             stability: 12,
             civilianFactories: 2,
             researchSpeedBonus: 0.08,
-            politicalPower: 100,
+            politicalPower: 55,
           },
     });
   });
 
-  // 2. Industrial & Economic Focus Tree (3 columns: Civile, Bellico, Scientifico)
+  // 2. Unified Industrial, Scientific, Military & Naval Wing (placed right next to Political Wing!)
+  const indOffset = branches.length;
   const eraInfraName =
     era === 'ww1'
       ? 'Rete Ferroviaria Strategica'
@@ -581,27 +582,34 @@ export function generateNationFocusTree(state: StateRecord, era: EraId): FocusNo
       ? 'Istituto di Ricerca Avanzata'
       : 'Polo Scientifico e Semiconduttori';
 
+  const eraNavName =
+    era === 'ww1'
+      ? 'Cantieri Corazzate & Squadra d’Altura'
+      : era === 'ww2'
+      ? 'Flotta d’Assalto & Mezzi da Sbarco'
+      : 'Gruppi Portaerei & Forza Anfibia';
+
   const industrialNodes: FocusNode[] = [
     {
       id: 'ind_root',
       title: `Piano Economico di ${state.name}`,
-      subtitle: 'Fondamenta Industriali',
-      description: `Censimento delle risorse produttive di ${state.name} e coordinamento tra ministeri civili e difesa.`,
+      subtitle: 'Fondamenta Industriali & Navali',
+      description: `Censimento delle risorse produttive di ${state.name} e coordinamento tra ministeri civili, ricerca, esercito e marina.`,
       category: 'industrial',
       branchId: 'ind_root',
       branchLabel: 'Economia',
       daysRequired: 35,
       prerequisites: [],
       mutuallyExclusiveWith: [],
-      col: 1,
+      col: indOffset + 1,
       row: 0,
       effects: {
         civilianFactories: 1,
         infrastructure: 1,
-        politicalPower: 40,
+        politicalPower: 25,
       },
     },
-    // Column 0: Civilian & Infrastructure
+    // Column +0: Civilian & Infrastructure
     {
       id: 'ind_civ_1',
       title: eraInfraName,
@@ -613,7 +621,7 @@ export function generateNationFocusTree(state: StateRecord, era: EraId): FocusNo
       daysRequired: 50,
       prerequisites: ['ind_root'],
       mutuallyExclusiveWith: [],
-      col: 0,
+      col: indOffset + 0,
       row: 1,
       effects: {
         infrastructure: 2,
@@ -632,14 +640,14 @@ export function generateNationFocusTree(state: StateRecord, era: EraId): FocusNo
       daysRequired: 60,
       prerequisites: ['ind_civ_1'],
       mutuallyExclusiveWith: [],
-      col: 0,
+      col: indOffset + 0,
       row: 2,
       effects: {
         civilianFactories: 3,
         stability: 5,
       },
     },
-    // Column 1: Science & Extra Research Slot
+    // Column +1: Science & Extra Research Slot
     {
       id: 'ind_sci_1',
       title: eraSciName,
@@ -651,7 +659,7 @@ export function generateNationFocusTree(state: StateRecord, era: EraId): FocusNo
       daysRequired: 55,
       prerequisites: ['ind_root'],
       mutuallyExclusiveWith: [],
-      col: 1,
+      col: indOffset + 1,
       row: 1,
       effects: {
         researchSpeedBonus: 0.1,
@@ -669,14 +677,14 @@ export function generateNationFocusTree(state: StateRecord, era: EraId): FocusNo
       daysRequired: 70,
       prerequisites: ['ind_sci_1'],
       mutuallyExclusiveWith: [],
-      col: 1,
+      col: indOffset + 1,
       row: 2,
       effects: {
         extraResearchSlot: 1,
         researchSpeedBonus: 0.06,
       },
     },
-    // Column 2: Military Rearmament
+    // Column +2: Military Rearmament
     {
       id: 'ind_mil_1',
       title: eraMilName,
@@ -688,7 +696,7 @@ export function generateNationFocusTree(state: StateRecord, era: EraId): FocusNo
       daysRequired: 50,
       prerequisites: ['ind_root'],
       mutuallyExclusiveWith: [],
-      col: 2,
+      col: indOffset + 2,
       row: 1,
       effects: {
         militaryFactories: 2,
@@ -706,7 +714,7 @@ export function generateNationFocusTree(state: StateRecord, era: EraId): FocusNo
       daysRequired: 60,
       prerequisites: ['ind_mil_1'],
       mutuallyExclusiveWith: [],
-      col: 2,
+      col: indOffset + 2,
       row: 2,
       effects: {
         militaryFactories: 3,
@@ -714,23 +722,62 @@ export function generateNationFocusTree(state: StateRecord, era: EraId): FocusNo
         militaryAttackBonus: 0.05,
       },
     },
+    // Column +3: Naval & Amphibious Warfare
+    {
+      id: 'ind_nav_1',
+      title: eraNavName,
+      subtitle: 'Cantieri & Marina',
+      description: 'Espande i cantieri navali nazionali e vara nuove unità da guerra per dominare le rotte marittime.',
+      category: 'industrial',
+      branchId: 'ind_nav',
+      branchLabel: 'Marina & Sbarchi',
+      daysRequired: 50,
+      prerequisites: ['ind_root'],
+      mutuallyExclusiveWith: [],
+      col: indOffset + 3,
+      row: 1,
+      effects: {
+        navalDockyards: 2,
+        navalShips: 6,
+      },
+    },
+    {
+      id: 'ind_nav_2',
+      title: 'Dottrina di Sbarco Anfibio',
+      subtitle: 'Assalto Costiero',
+      description: 'Addestra corpi speciali da sbarco e bombarda le difese costiere nemiche con maggiore efficacia.',
+      category: 'industrial',
+      branchId: 'ind_nav',
+      branchLabel: 'Marina & Sbarchi',
+      daysRequired: 60,
+      prerequisites: ['ind_nav_1'],
+      mutuallyExclusiveWith: [],
+      col: indOffset + 3,
+      row: 2,
+      effects: {
+        navalShips: 8,
+        navalAttackBonus: 0.18,
+        warSupport: 4,
+      },
+    },
     // Apex Industrial Focus
     {
       id: 'ind_apex',
       title: 'Economia di Guerra Integrata',
       subtitle: 'Apice Industriale',
-      description: 'Sincronizza apparato civile, accademia scientifica e fabbriche belliche al massimo potenziale.',
+      description: 'Sincronizza apparato civile, accademia scientifica, marina e fabbriche belliche al massimo potenziale.',
       category: 'industrial',
       branchId: 'ind_apex',
       branchLabel: 'Mobilitazione',
       daysRequired: 70,
       prerequisites: ['ind_civ_2', 'ind_mil_2'],
       mutuallyExclusiveWith: [],
-      col: 1,
+      col: indOffset + 1,
       row: 3,
       effects: {
         civilianFactories: 2,
         militaryFactories: 3,
+        navalShips: 4,
         manpowerRateBonus: 0.015,
         researchSpeedBonus: 0.05,
       },
@@ -741,10 +788,18 @@ export function generateNationFocusTree(state: StateRecord, era: EraId): FocusNo
 }
 
 /**
- * Era-authentic 3-domain Tech Tree (Militare, Industriale, Scientifico).
- * Every tech carries `minPowerRequired` so access is genuinely proportional to nation strength!
+ * Era-authentic HOI4-style branching Tech Tree across Military, Industrial & Scientific/Special Projects.
+ * Preserves all core IDs (`tech_mil_1..4`, `tech_ind_1..4`, `tech_sci_1..4`) and adds authentic
+ * branching equipment, naval/air, excavation, radar & experimental rocket/atomic lines!
  */
 export function getTechTreeForEra(era: EraId): TechNode[] {
+  const eraYears: Record<EraId, [number, number, number, number, number]> = {
+    ww1: [1911, 1913, 1915, 1917, 1918],
+    ww2: [1936, 1938, 1940, 1942, 1944],
+    modern: [2025, 2027, 2029, 2031, 2034],
+  };
+  const [y1, y2, y3, y4, y5] = eraYears[era];
+
   const milNames: Record<EraId, [string, string, string][]> = {
     ww1: [
       ['Fanteria di Trincea', 'Tier I · Base', 'Tattiche difensive con mitragliatrici leggere e reticolati.'],
@@ -810,16 +865,22 @@ export function getTechTreeForEra(era: EraId): TechNode[] {
 
   const powerGates: [number, number, number, number] = [10, 32, 52, 72];
   const dayCosts: [number, number, number, number] = [45, 65, 85, 110];
+  const tierYears: [number, number, number, number] = [y1, y2, y3, y4];
 
   const techs: TechNode[] = [];
 
-  // Military
+  // 1. MILITARY MAIN LINE (col 1) + BRANCHES (Artillery col 0, Air/Naval col 2)
+  const milIcons: TechNode['iconType'][] = ['infantry', 'armor', 'air', 'armor'];
   milNames[era].forEach(([title, subtitle, description], idx) => {
     const tier = (idx + 1) as 1 | 2 | 3 | 4;
     techs.push({
       id: `tech_mil_${tier}`,
       domain: 'military',
       tier,
+      year: tierYears[idx],
+      iconType: milIcons[idx],
+      col: 1,
+      row: idx,
       title,
       subtitle,
       description,
@@ -833,13 +894,90 @@ export function getTechTreeForEra(era: EraId): TechNode[] {
     });
   });
 
-  // Industrial
+  // Military Branch A: Artillery & Fire Support (col 0)
+  techs.push(
+    {
+      id: 'tech_mil_art_1',
+      domain: 'military',
+      tier: 2,
+      year: y2,
+      iconType: 'artillery',
+      col: 0,
+      row: 1,
+      title: era === 'ww1' ? 'Obici Campali Rapidi' : era === 'ww2' ? 'Artiglieria Migliorata II' : 'Artiglieria Semovente 155mm',
+      subtitle: 'Supporto Fuoco · Tier II',
+      description: 'Batterie campali ad alta cadenza che aumentano drasticamente la potenza offensiva delle divisioni.',
+      minPowerRequired: 22,
+      baseDays: 55,
+      prerequisites: ['tech_mil_1'],
+      effects: { militaryAttack: 0.1 },
+    },
+    {
+      id: 'tech_mil_art_2',
+      domain: 'military',
+      tier: 3,
+      year: y3,
+      iconType: 'artillery',
+      col: 0,
+      row: 2,
+      title: era === 'ww1' ? 'Mortai d’Assedio Pesanti' : era === 'ww2' ? 'Lanciarazzi Campali' : 'Sistemi MLRS di Precisione',
+      subtitle: 'Sbarramento · Tier III',
+      description: 'Concentrazione di fuoco capace di demolire fortificazioni e trincee nemiche.',
+      minPowerRequired: 44,
+      baseDays: 75,
+      prerequisites: ['tech_mil_art_1'],
+      effects: { militaryAttack: 0.12, militaryDefense: 0.05 },
+    }
+  );
+
+  // Military Branch B: Naval & Air Doctrines (col 2)
+  techs.push(
+    {
+      id: 'tech_mil_nav_1',
+      domain: 'military',
+      tier: 2,
+      year: y2,
+      iconType: 'naval',
+      col: 2,
+      row: 1,
+      title: era === 'ww1' ? 'Squadre Dreadnought' : era === 'ww2' ? 'Gruppi Portaerei & Scorta' : 'Gruppi Navali Aegis',
+      subtitle: 'Dottrina Navale · Tier II',
+      description: 'Tattiche navali integrate per il dominio delle rotte marittime e il bombardamento costiero.',
+      minPowerRequired: 28,
+      baseDays: 60,
+      prerequisites: ['tech_mil_1'],
+      effects: { militaryAttack: 0.06, militaryDefense: 0.08 },
+    },
+    {
+      id: 'tech_mil_air_2',
+      domain: 'military',
+      tier: 3,
+      year: y4,
+      iconType: 'air',
+      col: 2,
+      row: 3,
+      title: era === 'ww1' ? 'Caccia Biplani Avanzati' : era === 'ww2' ? 'Caccia Intercettori 1942' : 'Caccia Multiruolo 5ª Gen.',
+      subtitle: 'Superiorità Aerea · Tier III',
+      description: 'Copertura aerea ravvicinata sulle linee del fronte che protegge le armate e colpisce le retrovie.',
+      minPowerRequired: 50,
+      baseDays: 85,
+      prerequisites: ['tech_mil_nav_1'],
+      effects: { militaryAttack: 0.11, militaryDefense: 0.09 },
+    }
+  );
+
+  // 2. INDUSTRIAL MAIN LINE (col 1) + BRANCHES (Excavation col 0, Logistics col 2)
+  const indIcons: TechNode['iconType'][] = ['industry', 'synthetic', 'industry', 'industry'];
   indNames[era].forEach(([title, subtitle, description], idx) => {
     const tier = (idx + 1) as 1 | 2 | 3 | 4;
     techs.push({
       id: `tech_ind_${tier}`,
       domain: 'industrial',
       tier,
+      year: tierYears[idx],
+      iconType: indIcons[idx],
+      col: 1,
+      row: idx,
       title,
       subtitle,
       description,
@@ -853,13 +991,76 @@ export function getTechTreeForEra(era: EraId): TechNode[] {
     });
   });
 
-  // Scientific
+  // Industrial Branch A: Excavation & Raw Materials (col 0)
+  techs.push(
+    {
+      id: 'tech_ind_exc_1',
+      domain: 'industrial',
+      tier: 2,
+      year: y2,
+      iconType: 'excavation',
+      col: 0,
+      row: 1,
+      title: era === 'modern' ? 'Estrazione Mineraria Automatizzata' : 'Scavi & Miniere II',
+      subtitle: 'Risorse · Tier II',
+      description: 'Espande l’estrazione di acciaio, carbone e minerali strategici per gli arsenali nazionali.',
+      minPowerRequired: 20,
+      baseDays: 55,
+      prerequisites: ['tech_ind_1'],
+      effects: { industrialOutput: 0.12 },
+    },
+    {
+      id: 'tech_ind_exc_2',
+      domain: 'industrial',
+      tier: 3,
+      year: y3,
+      iconType: 'excavation',
+      col: 0,
+      row: 2,
+      title: era === 'modern' ? 'Raffinazione Terre Rare IV' : 'Scavi Industriali IV',
+      subtitle: 'Risorse Avanzate · Tier III',
+      description: 'Impianti estrattivi pesanti ad alta resa per alimentare la produzione bellica continua.',
+      minPowerRequired: 42,
+      baseDays: 75,
+      prerequisites: ['tech_ind_exc_1'],
+      effects: { industrialOutput: 0.16, stabilityBonus: 2 },
+    }
+  );
+
+  // Industrial Branch B: Logistics & Construction (col 2)
+  techs.push(
+    {
+      id: 'tech_ind_log_1',
+      domain: 'industrial',
+      tier: 2,
+      year: y2,
+      iconType: 'logistics',
+      col: 2,
+      row: 1,
+      title: era === 'ww1' ? 'Genio Ferroviario' : era === 'ww2' ? 'Ingegneria delle Costruzioni II' : 'Smart Grid & Logistica AI',
+      subtitle: 'Logistica · Tier II',
+      description: 'Ottimizza rifornimenti e cantieri civili riducendo i colli di bottiglia interni.',
+      minPowerRequired: 24,
+      baseDays: 58,
+      prerequisites: ['tech_ind_1'],
+      effects: { industrialOutput: 0.09, manpowerEfficiency: 0.05 },
+    }
+  );
+
+  // 3. SCIENTIFIC & ELECTRONIC ENGINEERING (left panel cols 0..2) + SPECIAL PROJECTS (right panel: Atomic & Rockets)
+  const sciIcons: TechNode['iconType'][] = ['computing', 'radar', 'rocket', 'atomic'];
   sciNames[era].forEach(([title, subtitle, description], idx) => {
     const tier = (idx + 1) as 1 | 2 | 3 | 4;
+    const isSpecial = idx >= 2;
     techs.push({
       id: `tech_sci_${tier}`,
       domain: 'scientific',
       tier,
+      year: idx === 3 ? y5 : tierYears[idx],
+      iconType: sciIcons[idx],
+      col: isSpecial ? (idx === 2 ? 1 : 0) : 1,
+      row: isSpecial ? (idx === 2 ? 0 : 2) : idx,
+      specialProject: isSpecial,
       title,
       subtitle,
       description,
@@ -873,6 +1074,59 @@ export function getTechTreeForEra(era: EraId): TechNode[] {
       },
     });
   });
+
+  // Scientific Branch: Decryption & Computing (col 0) + Radar Fortification (col 2)
+  techs.push(
+    {
+      id: 'tech_sci_comp_2',
+      domain: 'scientific',
+      tier: 2,
+      year: y3,
+      iconType: 'computing',
+      col: 0,
+      row: 2,
+      title: era === 'ww1' ? 'Ufficio Cifra Avanzato' : era === 'ww2' ? 'Macchine Calcolatrici II' : 'Supercomputer Criptografici',
+      subtitle: 'Calcolo & Cifra · Tier II',
+      description: 'Accelera tutte le ricerche nazionali e fornisce vantaggio informativo nei comandi.',
+      minPowerRequired: 30,
+      baseDays: 68,
+      prerequisites: ['tech_sci_1'],
+      effects: { researchSpeed: 0.12, justificationSpeed: 0.06 },
+    },
+    {
+      id: 'tech_sci_rad_2',
+      domain: 'scientific',
+      tier: 3,
+      year: y4,
+      iconType: 'radar',
+      col: 2,
+      row: 2,
+      title: era === 'ww1' ? 'Stazioni Radio ad Ampio Raggio' : era === 'ww2' ? 'Rete Radar Costiera III' : 'Sorveglianza Satellitare',
+      subtitle: 'Rilevamento · Tier III',
+      description: 'Migliora la difesa territoriale e l’efficienza operativa contro offensive e sbarchi.',
+      minPowerRequired: 48,
+      baseDays: 80,
+      prerequisites: ['tech_sci_2'],
+      effects: { militaryDefense: 0.1, researchSpeed: 0.06 },
+    },
+    {
+      id: 'tech_sci_jet_2',
+      domain: 'scientific',
+      tier: 4,
+      year: y4,
+      iconType: 'rocket',
+      col: 1,
+      row: 1,
+      specialProject: true,
+      title: era === 'ww1' ? 'Dirigibili Strategici Pesanti' : era === 'ww2' ? 'Razzi Sperimentali & Motori Jet' : 'Vettori Orbitali Ipersonici',
+      subtitle: 'Progetto Speciale · Tier IV',
+      description: 'Armi sperimentali a lungo raggio che conferiscono schiacciante superiorità tattica.',
+      minPowerRequired: 66,
+      baseDays: 105,
+      prerequisites: ['tech_sci_3'],
+      effects: { militaryAttack: 0.14, researchSpeed: 0.08 },
+    }
+  );
 
   return techs;
 }

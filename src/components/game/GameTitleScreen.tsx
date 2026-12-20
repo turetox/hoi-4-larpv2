@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { BookOpen, Dices, Globe2, Paintbrush, Play, RotateCcw, Search, Shuffle } from 'lucide-react';
+import { ArrowLeft, BookOpen, Compass, Dices, Globe2, Paintbrush, Play, RotateCcw, Search, Shuffle } from 'lucide-react';
 import {
   EraId,
   REGION_LABELS,
@@ -7,7 +7,10 @@ import {
   StateRecord,
 } from '../../data/types';
 import {
+  DIFFICULTY_CONFIGS,
+  DIFFICULTY_LIST,
   GAME_ERA_LABELS,
+  GameDifficulty,
   IDEOLOGY_COLORS,
   IDEOLOGY_SHORT_LABELS,
   POWER_TIER_LABELS,
@@ -34,17 +37,21 @@ interface GameTitleScreenProps {
   allStates: StateRecord[];
   selectedEra: EraId;
   selectedTheater: TheaterId;
+  selectedDifficulty: GameDifficulty;
   selectedSlug: string;
   hasSavedCampaign: boolean;
   onSelectEra: (era: EraId) => void;
   onSelectTheater: (theater: TheaterId) => void;
+  onSelectDifficulty: (difficulty: GameDifficulty) => void;
   onSelectSlug: (slug: string) => void;
   onRandomNation: () => void;
   onRandomAll: () => void;
   onStartCampaign: () => void;
+  onStartTutorialCampaign: () => void;
   onOpenCustomEditor: () => void;
   onContinueCampaign: () => void;
   onOpenAtlas: () => void;
+  onBackToMainMenu?: () => void;
 }
 
 const FEATURED_BY_THEATER_AND_ERA: Record<TheaterId, Record<EraId, string[]>> = {
@@ -54,9 +61,9 @@ const FEATURED_BY_THEATER_AND_ERA: Record<TheaterId, Record<EraId, string[]>> = 
     modern: ['italia', 'germania', 'francia', 'regno-unito', 'russia', 'stati-uniti', 'cina', 'giappone', 'brasile'],
   },
   europa_eurasia: {
-    ww1: ['italia', 'germania', 'francia', 'regno-unito', 'austria', 'russia', 'turchia', 'spagna', 'belgio'],
-    ww2: ['italia', 'germania', 'francia', 'regno-unito', 'jugoslavia', 'russia', 'polonia', 'spagna', 'grecia'],
-    modern: ['italia', 'germania', 'francia', 'regno-unito', 'russia', 'ucraina', 'polonia', 'turchia', 'spagna'],
+    ww1: ['italia', 'germania', 'francia', 'regno-unito', 'austria', 'russia', 'turchia', 'africa-francese', 'egitto-britannico'],
+    ww2: ['italia', 'germania', 'francia', 'regno-unito', 'jugoslavia', 'russia', 'spagna', 'africa-francese', 'egitto-britannico'],
+    modern: ['italia', 'germania', 'francia', 'regno-unito', 'russia', 'turchia', 'spagna', 'egitto', 'marocco'],
   },
   nord_america: {
     ww1: ['stati-uniti', 'canada', 'messico', 'cuba', 'caraibi-britannici', 'guatemala', 'colombia'],
@@ -100,17 +107,21 @@ export function GameTitleScreen({
   allStates,
   selectedEra,
   selectedTheater,
+  selectedDifficulty,
   selectedSlug,
   hasSavedCampaign,
   onSelectEra,
   onSelectTheater,
+  onSelectDifficulty,
   onSelectSlug,
   onRandomNation,
   onRandomAll,
   onStartCampaign,
+  onStartTutorialCampaign,
   onOpenCustomEditor,
   onContinueCampaign,
   onOpenAtlas,
+  onBackToMainMenu,
 }: GameTitleScreenProps) {
   const [search, setSearch] = useState('');
   const [regionFilter, setRegionFilter] = useState<RegionId | 'all'>('all');
@@ -182,23 +193,36 @@ export function GameTitleScreen({
 
   return (
     <div className="relative flex min-h-screen w-full flex-col overflow-x-hidden bg-[#0C1219] text-[#EEF1F5]">
-      {/* Bespoke generated key art backdrop */}
+      {/* Matching Atlantic Battleship Key Art Backdrop */}
       <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
         <img
-          src="./src/assets/images/war_room_title_bg_1797505782549.jpg"
+          src="/assets/aistudio/Corazzata_nell_Atlantico_in_tempesta_0f0abe06.png"
           alt=""
           aria-hidden="true"
           referrerPolicy="no-referrer"
-          className="h-full w-full object-cover object-center opacity-55"
+          className="h-full w-full object-cover object-right opacity-45"
         />
-        <div className="absolute inset-0 bg-gradient-to-r from-[#0A1017]/95 via-[#0C1219]/82 to-[#0C1219]/70" />
-        <div className="absolute inset-0 bg-gradient-to-t from-[#090E14] via-transparent to-[#090E14]/60" />
+        <div className="absolute inset-0 bg-gradient-to-r from-[#080E15]/96 via-[#0A111A]/88 to-[#0B121C]/80" />
+        <div className="absolute inset-0 bg-gradient-to-t from-[#070C12] via-transparent to-[#070C12]/65" />
       </div>
 
       {/* Main asymmetric two-column layout */}
       <div className="relative z-10 mx-auto flex w-full max-w-[1380px] flex-1 flex-col justify-between gap-7 px-5 py-6 lg:flex-row lg:items-center lg:gap-10 lg:px-10 lg:py-7">
         {/* LEFT COLUMN: Emblem + Era + Theater Mode + Briefing + Primary CTA */}
         <section className="flex w-full flex-col justify-center lg:w-[45%]">
+          {onBackToMainMenu && (
+            <div className="mb-3">
+              <button
+                type="button"
+                data-testid="back-to-main-menu-btn"
+                onClick={onBackToMainMenu}
+                className="inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 border border-[#2B3C50] bg-[#101924]/90 px-3 py-1 text-xs font-medium text-[#B8C6D6] transition-colors hover:border-[#C89B3C] hover:text-white"
+              >
+                <ArrowLeft className="h-3.5 w-3.5 text-[#C89B3C]" />
+                <span>Menu Principale</span>
+              </button>
+            </div>
+          )}
           {/* Custom inline SVG Crest & Title Lockup */}
           <div className="flex items-center gap-4">
             <svg
@@ -226,10 +250,10 @@ export function GameTitleScreen({
             </svg>
             <div>
               <h1 className="font-serif text-4xl font-semibold tracking-tight text-[#F6F3EC] sm:text-[42px] leading-none">
-                Iron Atlas
+                Nuova Partita
               </h1>
               <p className="mt-1 text-xs text-[#A9B4C2]">
-                Grande Strategia · 7 Teatri Ingranditi · 42 Dottrine Politiche · 3 Epoche
+                Iron Atlas · 7 Teatri Ingranditi · 42 Dottrine Politiche · 3 Epoche
               </p>
             </div>
           </div>
@@ -301,6 +325,43 @@ export function GameTitleScreen({
                     }`}
                   >
                     {t.shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Step 2B: Difficulty Selector */}
+          <div className="mt-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium tracking-wide text-[#9AA6B5]">
+                Difficoltà della Campagna
+              </span>
+              <span className="truncate text-[11px] text-[#7E90A4]">
+                {DIFFICULTY_CONFIGS[selectedDifficulty].description}
+              </span>
+            </div>
+            <div
+              role="group"
+              aria-label="Selezione difficoltà di gioco"
+              className="mt-1.5 grid grid-cols-4 gap-1.5"
+            >
+              {DIFFICULTY_LIST.map((cfg) => {
+                const active = selectedDifficulty === cfg.id;
+                return (
+                  <button
+                    key={cfg.id}
+                    type="button"
+                    data-testid={`difficulty-${cfg.id}`}
+                    aria-pressed={active}
+                    onClick={() => onSelectDifficulty(cfg.id)}
+                    className={`min-h-[34px] cursor-pointer border px-2 py-1 text-xs font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C89B3C] ${
+                      active
+                        ? 'border-[#C89B3C] bg-[#1E2C3E] text-[#F5D57A] font-semibold'
+                        : 'border-[#273547] bg-[#111A24]/90 text-[#A9B6C6] hover:border-[#495F7A] hover:text-white'
+                    }`}
+                  >
+                    {cfg.label}
                   </button>
                 );
               })}
@@ -388,14 +449,26 @@ export function GameTitleScreen({
               </span>
             </button>
 
-            <button
-              type="button"
-              onClick={onOpenCustomEditor}
-              className="flex min-h-[42px] w-full cursor-pointer items-center justify-center gap-2 border border-[#5B7A9E] bg-[#162538] px-4 py-2 text-xs font-semibold text-[#E8F2FC] transition-colors hover:border-[#C89B3C] hover:bg-[#1D3149] hover:text-[#F5D57A]"
-            >
-              <Paintbrush className="h-3.5 w-3.5 text-[#E5C068]" />
-              <span>Partita Custom (Continenti, Nomi, Bandiere, Confini)</span>
-            </button>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <button
+                type="button"
+                data-testid="start-playable-tutorial-btn"
+                onClick={onStartTutorialCampaign}
+                className="flex min-h-[42px] w-full cursor-pointer items-center justify-center gap-2 border border-[#518468] bg-[#13291F] px-3.5 py-2 text-xs font-semibold text-[#C6F6D5] transition-colors hover:border-[#6EE7B7] hover:bg-[#19382A] hover:text-white"
+              >
+                <Compass className="h-3.5 w-3.5 text-[#6EE7B7]" />
+                <span>Gioca Tutorial Guidato</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenCustomEditor}
+                className="flex min-h-[42px] w-full cursor-pointer items-center justify-center gap-2 border border-[#5B7A9E] bg-[#162538] px-3.5 py-2 text-xs font-semibold text-[#E8F2FC] transition-colors hover:border-[#C89B3C] hover:bg-[#1D3149] hover:text-[#F5D57A]"
+              >
+                <Paintbrush className="h-3.5 w-3.5 text-[#E5C068]" />
+                <span>Partita Custom</span>
+              </button>
+            </div>
 
             <div className="grid grid-cols-2 gap-2.5">
               <button

@@ -21,8 +21,11 @@ import {
   CustomFlagSpec,
   CustomNationOverride,
   CustomScenarioConfig,
+  DIFFICULTY_CONFIGS,
+  DIFFICULTY_LIST,
   FlagEmblemId,
   FlagPatternId,
+  GameDifficulty,
   ProvinceTile,
 } from '../../game/gameTypes';
 import {
@@ -70,6 +73,7 @@ import { NationFlag } from './NationFlag';
 interface CustomGameEditorProps {
   allStates: StateRecord[];
   initialEra: EraId;
+  initialDifficulty?: GameDifficulty;
   onBack: () => void;
   onStartCustomCampaign: (config: CustomScenarioConfig) => void;
 }
@@ -86,10 +90,12 @@ const ERA_CHOICES: { id: EraId; label: string; year: string }[] = [
 export function CustomGameEditor({
   allStates,
   initialEra,
+  initialDifficulty = 'normale',
   onBack,
   onStartCustomCampaign,
 }: CustomGameEditorProps) {
   const [era, setEra] = useState<EraId>(initialEra);
+  const [difficulty, setDifficulty] = useState<GameDifficulty>(initialDifficulty);
   const [continents, setContinents] = useState<ContinentKey[]>(['europa_eurasia', 'africa']);
   const [activeTab, setActiveTab] = useState<EditorTab>('continents');
   const [nationOverrides, setNationOverrides] = useState<Record<string, CustomNationOverride>>({});
@@ -557,6 +563,7 @@ export function CustomGameEditor({
     if (!playerNation || playerProvCount === 0) return;
     onStartCustomCampaign({
       era,
+      difficulty,
       continents,
       playerSlug: playerNation.slug,
       nationOverrides,
@@ -598,33 +605,51 @@ export function CustomGameEditor({
           </div>
         </div>
 
-        {/* Era Quick Switch */}
-        <div
-          role="group"
-          aria-label="Epoca base dello scenario custom"
-          className="flex items-center border border-[#293A4E] bg-[#121C29]"
-        >
-          {ERA_CHOICES.map((opt) => {
-            const active = era === opt.id;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => {
-                  setEra(opt.id);
-                  setProvinceOwners({});
-                }}
-                className={`min-h-[34px] cursor-pointer px-3 text-xs font-medium transition-colors ${
-                  active
-                    ? 'bg-[#C89B3C] text-[#0C1219] font-semibold'
-                    : 'text-[#A6B4C4] hover:text-white'
-                }`}
-              >
-                {opt.label} ({opt.year})
-              </button>
-            );
-          })}
+        {/* Era & Difficulty Quick Switch */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            role="group"
+            aria-label="Epoca base dello scenario custom"
+            className="flex items-center border border-[#293A4E] bg-[#121C29]"
+          >
+            {ERA_CHOICES.map((opt) => {
+              const active = era === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => {
+                    setEra(opt.id);
+                    setProvinceOwners({});
+                  }}
+                  className={`min-h-[34px] cursor-pointer px-2.5 text-xs font-medium transition-colors ${
+                    active
+                      ? 'bg-[#C89B3C] text-[#0C1219] font-semibold'
+                      : 'text-[#A6B4C4] hover:text-white'
+                  }`}
+                >
+                  {opt.label} ({opt.year})
+                </button>
+              );
+            })}
+          </div>
+
+          <label className="sr-only" htmlFor="custom-difficulty-select">
+            Difficoltà partita custom
+          </label>
+          <select
+            id="custom-difficulty-select"
+            value={difficulty}
+            onChange={(e) => setDifficulty(e.target.value as GameDifficulty)}
+            className="min-h-[34px] cursor-pointer border border-[#293A4E] bg-[#121C29] px-2.5 text-xs font-medium text-[#E5C068] focus:border-[#C89B3C] focus:outline-none"
+          >
+            {DIFFICULTY_LIST.map((cfg) => (
+              <option key={cfg.id} value={cfg.id}>
+                Difficoltà: {cfg.label}
+              </option>
+            ))}
+          </select>
         </div>
 
         {/* Active Player & Start Custom Match CTA */}

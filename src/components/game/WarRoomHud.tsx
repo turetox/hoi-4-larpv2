@@ -1,31 +1,32 @@
 import { useMemo } from 'react';
 import {
+  Anchor,
+  BookOpen,
   Crown,
-  Factory,
   FlaskConical,
   GitBranch,
+  HelpCircle,
   Landmark,
   Pause,
   Play,
   ScrollText,
   Settings,
   Swords,
-  Users,
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { IDEOLOGY_FAMILY_LABELS } from '../../data/types';
 import {
   CampaignState,
-  IDEOLOGY_COLORS,
-  IDEOLOGY_SHORT_LABELS,
+  DIFFICULTY_CONFIGS,
   THEATER_LABELS,
 } from '../../game/gameTypes';
 import {
+  computeDailyPoliticalPowerGain,
   computeRecruitableManpower,
   evaluateFormableEmpiresForPlayer,
   formatCampaignDate,
   formatManpower,
+  getIdeologyStoryOverview,
 } from '../../game/gameEngine';
 import { getSubIdeologySpec } from '../../game/ideologySystem';
 import { formatContinentsSummary } from '../../game/customScenario';
@@ -36,6 +37,8 @@ export type ActiveGameDrawer =
   | 'focus'
   | 'research'
   | 'politics'
+  | 'naval'
+  | 'story'
   | 'empires'
   | 'wars'
   | 'log';
@@ -48,6 +51,7 @@ interface WarRoomHudProps {
   onToggleSimPause: () => void;
   onSetSpeed: (speed: 1 | 2 | 3 | 5) => void;
   onToggleMute: () => void;
+  onOpenTutorial: () => void;
   onOpenPauseMenu: () => void;
 }
 
@@ -59,10 +63,15 @@ export function WarRoomHud({
   onToggleSimPause,
   onSetSpeed,
   onToggleMute,
+  onOpenTutorial,
   onOpenPauseMenu,
 }: WarRoomHudProps) {
   const player = campaign.nations[campaign.playerSlug];
   const mp = computeRecruitableManpower(player);
+  const dailyPp = computeDailyPoliticalPowerGain(campaign, player);
+  const difficultyMeta = DIFFICULTY_CONFIGS[campaign.difficulty ?? 'normale'];
+  const storyOverview = useMemo(() => getIdeologyStoryOverview(campaign), [campaign]);
+
   const dateLabel = formatCampaignDate(
     campaign.startYear,
     campaign.startMonth,
@@ -71,12 +80,14 @@ export function WarRoomHud({
   );
 
   const playerWarsCount = campaign.wars.filter(
-    (w) => w.attackerSlug === player.slug || w.defenderSlug === player.slug
+    (w) =>
+      (w.attackers ?? [w.attackerSlug]).includes(player.slug) ||
+      (w.defenders ?? [w.defenderSlug]).includes(player.slug)
   ).length;
 
-  const activeFocusTitle = player.activeFocus
-    ? campaign.playerFocusTree.find((f) => f.id === player.activeFocus?.focusId)?.title ?? 'Attivo'
-    : 'Nessuno';
+  const activeNavalOps = campaign.navalInvasions.filter(
+    (inv) => inv.ownerSlug === player.slug || inv.targetSlug === player.slug
+  ).length;
 
   const { formableTotal, formableReady } = useMemo(() => {
     const evals = evaluateFormableEmpiresForPlayer(
@@ -98,16 +109,31 @@ export function WarRoomHud({
     campaign.customGeoBounds,
   ]);
 
+  const dockBtnClass = (isActive: boolean, highlight?: 'gold' | 'red' | 'cyan') =>
+    `flex min-h-[34px] cursor-pointer items-center gap-1.5 border px-2.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+      isActive
+        ? highlight === 'red'
+          ? 'border-[#EF4444] bg-[#2D1A1F] text-[#FCA5A5]'
+          : 'border-[#C89B3C] bg-[#1E2C3E] text-[#F5D57A]'
+        : highlight === 'gold'
+          ? 'border-[#DFB963] bg-[#29200E] text-[#FDE68A] hover:bg-[#382B13]'
+          : highlight === 'red'
+            ? 'border-[#991B1B] bg-[#26161B] text-[#FCA5A5] hover:border-[#EF4444]'
+            : highlight === 'cyan'
+              ? 'border-[#2D6288] bg-[#102436] text-[#BAE6FD] hover:border-[#38BDF8]'
+              : 'border-[#243447] bg-[#141F2D] text-[#CBD5E1] hover:border-[#4B6482] hover:text-white'
+    }`;
+
   return (
     <>
-      {/* TOP COMMAND BAR (World-matched brass/slate strip, tabular-nums, zero SaaS pills) */}
+      {/* TOP COMMAND BAR */}
       <div
         role="region"
         aria-label="Barra di comando strategico"
-        className="z-20 flex flex-wrap items-center justify-between gap-3 border-b border-[#2A3A4D] bg-[#0E1621] px-3 py-2 text-[#EEF1F5]"
+        className="z-20 flex flex-wrap items-center justify-between gap-3 border-b border-[#2A3A4D] bg-[#0D1520] px-3 py-2 text-[#EEF1F5]"
       >
         {/* Left: Nation Identity + Core Metrics */}
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
           <button
             type="button"
             onClick={() => onToggleDrawer(activeDrawer === 'politics' ? null : 'politics')}
@@ -138,8 +164,13 @@ export function WarRoomHud({
 
           {/* Live Readout Strip */}
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
-            <div title="Potere Politico (PP)">
-              <span className="block text-[10px] uppercase tracking-wider text-[#8293A6]">PP</span>
+            <div title={`Potere Politico (+${dailyPp.toFixed(2)} al giorno)`}>
+              <span className="block text-[10px] uppercase tracking-wider text-[#8293A6]">
+                PP{' '}
+                <span className="font-mono text-[#34D399] normal-case tabular-nums">
+                  +{dailyPp.toFixed(2)}/g
+                </span>
+              </span>
               <span
                 data-testid="hud-pp"
                 className="font-mono text-sm font-semibold text-[#F5D57A] tabular-nums"
@@ -159,7 +190,7 @@ export function WarRoomHud({
 
             <div title="Supporto Bellico">
               <span className="block text-[10px] uppercase tracking-wider text-[#8293A6]">
-                Sup. Bellico
+                Bellico
               </span>
               <span className="font-mono text-sm font-semibold text-[#EEF1F5] tabular-nums">
                 {Math.round(player.warSupport)}%
@@ -168,7 +199,7 @@ export function WarRoomHud({
 
             <div title="Uomini Arruolabili Disponibili e % Mobilitata">
               <span className="block text-[10px] uppercase tracking-wider text-[#8293A6]">
-                Arruolabili ({(mp.mobilizedRate * 100).toFixed(1)}%)
+                Leva ({(mp.mobilizedRate * 100).toFixed(1)}%)
               </span>
               <span
                 data-testid="hud-manpower"
@@ -178,7 +209,7 @@ export function WarRoomHud({
               </span>
             </div>
 
-            <div className="hidden md:block" title="Fabbriche Civili / Militari">
+            <div className="hidden lg:block" title="Fabbriche Civili / Militari">
               <span className="block text-[10px] uppercase tracking-wider text-[#8293A6]">
                 Fabbriche
               </span>
@@ -199,6 +230,18 @@ export function WarRoomHud({
               </span>
             </div>
 
+            <div className="hidden md:block" title="Flotta Navale & Cantieri">
+              <span className="block text-[10px] uppercase tracking-wider text-[#8293A6]">
+                Marina
+              </span>
+              <span
+                data-testid="hud-naval"
+                className="font-mono text-sm font-semibold text-[#7DD3FC] tabular-nums"
+              >
+                {player.navalPower} Navi
+              </span>
+            </div>
+
             <div className="hidden xl:block" title="Tensione Mondiale">
               <span className="block text-[10px] uppercase tracking-wider text-[#8293A6]">
                 Tensione
@@ -211,7 +254,7 @@ export function WarRoomHud({
         </div>
 
         {/* Right: Date, Simulation Speed & Utility Square Buttons */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           <div className="flex items-center border border-[#2B3B4E] bg-[#131E2C]">
             <div className="px-2.5 py-1 text-right">
               <span
@@ -220,8 +263,11 @@ export function WarRoomHud({
               >
                 {dateLabel}
               </span>
-              <span className="block font-mono text-[10px] text-[#8E9FAD] tabular-nums">
-                Giorno {campaign.dayIndex}
+              <span
+                data-testid="hud-difficulty"
+                className="block font-mono text-[10px] text-[#8E9FAD] tabular-nums whitespace-nowrap"
+              >
+                G.{campaign.dayIndex} · {difficultyMeta.label}
               </span>
             </div>
 
@@ -257,7 +303,7 @@ export function WarRoomHud({
                 }}
                 aria-label={`Velocità ${sp}x`}
                 aria-pressed={!campaign.isSimPaused && campaign.speed === sp}
-                className={`flex h-9 min-w-[30px] cursor-pointer items-center justify-center border-l border-[#263649] font-mono text-xs font-semibold tabular-nums transition-colors ${
+                className={`flex h-9 min-w-[28px] cursor-pointer items-center justify-center border-l border-[#263649] font-mono text-xs font-semibold tabular-nums transition-colors ${
                   !campaign.isSimPaused && campaign.speed === sp
                     ? 'bg-[#263A52] text-[#F5D57A]'
                     : 'text-[#92A3B6] hover:bg-[#1A2838] hover:text-white'
@@ -267,6 +313,17 @@ export function WarRoomHud({
               </button>
             ))}
           </div>
+
+          <button
+            type="button"
+            data-testid="hud-tutorial-btn"
+            onClick={onOpenTutorial}
+            aria-label="Apri Tutorial Guida Strategica"
+            className="flex h-9 cursor-pointer items-center gap-1.5 border border-[#2B3B4E] bg-[#131E2C] px-2.5 text-xs font-medium text-[#DCE4EE] hover:border-[#C89B3C] hover:text-[#F5D57A]"
+          >
+            <HelpCircle className="h-4 w-4 text-[#E5C068]" />
+            <span className="hidden sm:inline">Guida</span>
+          </button>
 
           <button
             type="button"
@@ -296,61 +353,83 @@ export function WarRoomHud({
         </div>
       </div>
 
-      {/* SECOND COMPACT ACTION STRIP: Unified Command Dock (Focus, Ricerca, Politica & Leva, Guerre, Cronaca) */}
+      {/* SECOND COMPACT ACTION STRIP: Unified Command Dock */}
       <nav
         aria-label="Comandi nazionali"
-        className="z-20 flex items-center gap-1 overflow-x-auto border-b border-[#223041] bg-[#121C28] px-3 py-1.5"
+        className="z-20 flex items-center gap-1.5 overflow-x-auto border-b border-[#223041] bg-[#111B27] px-3 py-1.5"
       >
         <button
           type="button"
+          data-testid="hud-drawer-focus"
           onClick={() => onToggleDrawer(activeDrawer === 'focus' ? null : 'focus')}
           aria-pressed={activeDrawer === 'focus'}
-          className={`flex min-h-[36px] cursor-pointer items-center gap-2 border px-3 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
-            activeDrawer === 'focus'
-              ? 'border-[#C89B3C] bg-[#1E2C3E] text-[#F5D57A]'
-              : 'border-[#253547] bg-[#15202E] text-[#CBD5E1] hover:border-[#49617D] hover:text-white'
-          }`}
+          className={dockBtnClass(activeDrawer === 'focus', !player.activeFocus ? 'gold' : undefined)}
         >
-          <GitBranch className="h-3.5 w-3.5 text-[#C89B3C]" />
+          <GitBranch className="h-3.5 w-3.5 text-[#E5C068]" />
           <span>Focus Tree</span>
-          <span className="font-mono text-[11px] text-[#8E9FAD]">
+          <span className="font-mono text-[11px] tabular-nums opacity-90">
             {player.activeFocus
               ? `${player.activeFocus.daysProgress}/${player.activeFocus.daysTotal}g`
-              : activeFocusTitle}
+              : 'Scegli'}
           </span>
         </button>
 
         <button
           type="button"
+          data-testid="hud-drawer-research"
           onClick={() => onToggleDrawer(activeDrawer === 'research' ? null : 'research')}
           aria-pressed={activeDrawer === 'research'}
-          className={`flex min-h-[36px] cursor-pointer items-center gap-2 border px-3 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
-            activeDrawer === 'research'
-              ? 'border-[#C89B3C] bg-[#1E2C3E] text-[#F5D57A]'
-              : 'border-[#253547] bg-[#15202E] text-[#CBD5E1] hover:border-[#49617D] hover:text-white'
-          }`}
+          className={dockBtnClass(
+            activeDrawer === 'research',
+            player.activeResearch.length < player.researchSlots ? 'cyan' : undefined
+          )}
         >
           <FlaskConical className="h-3.5 w-3.5 text-[#60A5FA]" />
           <span>Ricerca</span>
-          <span className="font-mono text-[11px] text-[#8E9FAD] tabular-nums">
-            {player.activeResearch.length}/{player.researchSlots} slot
+          <span className="font-mono text-[11px] tabular-nums opacity-90">
+            {player.activeResearch.length}/{player.researchSlots}
           </span>
         </button>
 
         <button
           type="button"
+          data-testid="hud-drawer-politics"
           onClick={() => onToggleDrawer(activeDrawer === 'politics' ? null : 'politics')}
           aria-pressed={activeDrawer === 'politics'}
-          className={`flex min-h-[36px] cursor-pointer items-center gap-2 border px-3 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
-            activeDrawer === 'politics'
-              ? 'border-[#C89B3C] bg-[#1E2C3E] text-[#F5D57A]'
-              : 'border-[#253547] bg-[#15202E] text-[#CBD5E1] hover:border-[#49617D] hover:text-white'
-          }`}
+          className={dockBtnClass(activeDrawer === 'politics')}
         >
           <Landmark className="h-3.5 w-3.5 text-[#A78BFA]" />
-          <span>Consenso &amp; Coscrizione</span>
+          <span>Politica &amp; Leva</span>
           <span className="font-mono text-[11px] text-[#8E9FAD] tabular-nums">
             {(mp.targetRate * 100).toFixed(1)}%
+          </span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="hud-drawer-naval"
+          onClick={() => onToggleDrawer(activeDrawer === 'naval' ? null : 'naval')}
+          aria-pressed={activeDrawer === 'naval'}
+          className={dockBtnClass(activeDrawer === 'naval', activeNavalOps > 0 ? 'cyan' : undefined)}
+        >
+          <Anchor className="h-3.5 w-3.5 text-[#38BDF8]" />
+          <span>Marina</span>
+          <span className="font-mono text-[11px] text-[#7DD3FC] tabular-nums">
+            {activeNavalOps > 0 ? `${activeNavalOps} sbarchi` : `${player.navalPower}`}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="hud-drawer-story"
+          onClick={() => onToggleDrawer(activeDrawer === 'story' ? null : 'story')}
+          aria-pressed={activeDrawer === 'story'}
+          className={dockBtnClass(activeDrawer === 'story')}
+        >
+          <BookOpen className="h-3.5 w-3.5 text-[#F5D57A]" />
+          <span>Storia</span>
+          <span className="font-mono text-[11px] text-[#8E9FAD] tabular-nums">
+            {storyOverview.completedCount}/{storyOverview.totalCount}
           </span>
         </button>
 
@@ -359,13 +438,7 @@ export function WarRoomHud({
           data-testid="hud-drawer-empires"
           onClick={() => onToggleDrawer(activeDrawer === 'empires' ? null : 'empires')}
           aria-pressed={activeDrawer === 'empires'}
-          className={`flex min-h-[36px] cursor-pointer items-center gap-2 border px-3 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
-            activeDrawer === 'empires'
-              ? 'border-[#C89B3C] bg-[#1E2C3E] text-[#F5D57A]'
-              : formableReady > 0
-                ? 'border-[#DFB963] bg-[#29200E] text-[#FDE68A] hover:bg-[#382B13]'
-                : 'border-[#253547] bg-[#15202E] text-[#CBD5E1] hover:border-[#49617D] hover:text-white'
-          }`}
+          className={dockBtnClass(activeDrawer === 'empires', formableReady > 0 ? 'gold' : undefined)}
         >
           <Crown className="h-3.5 w-3.5 text-[#EAB308]" />
           <span>Imperi</span>
@@ -380,18 +453,13 @@ export function WarRoomHud({
 
         <button
           type="button"
+          data-testid="hud-drawer-wars"
           onClick={() => onToggleDrawer(activeDrawer === 'wars' ? null : 'wars')}
           aria-pressed={activeDrawer === 'wars'}
-          className={`flex min-h-[36px] cursor-pointer items-center gap-2 border px-3 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
-            activeDrawer === 'wars'
-              ? 'border-[#EF4444] bg-[#2D1A1F] text-[#FCA5A5]'
-              : playerWarsCount > 0
-                ? 'border-[#991B1B] bg-[#26161B] text-[#FCA5A5] hover:border-[#EF4444]'
-                : 'border-[#253547] bg-[#15202E] text-[#CBD5E1] hover:border-[#49617D] hover:text-white'
-          }`}
+          className={dockBtnClass(activeDrawer === 'wars', playerWarsCount > 0 ? 'red' : undefined)}
         >
           <Swords className="h-3.5 w-3.5 text-[#F87171]" />
-          <span>Fronti &amp; Esercito</span>
+          <span>Fronti</span>
           <span className="font-mono text-[11px] tabular-nums">
             {playerWarsCount > 0 ? `${playerWarsCount} guerre` : `${player.divisions} div.`}
           </span>
@@ -399,38 +467,29 @@ export function WarRoomHud({
 
         <button
           type="button"
+          data-testid="hud-drawer-log"
           onClick={() => onToggleDrawer(activeDrawer === 'log' ? null : 'log')}
           aria-pressed={activeDrawer === 'log'}
-          className={`flex min-h-[36px] cursor-pointer items-center gap-2 border px-3 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
-            activeDrawer === 'log'
-              ? 'border-[#C89B3C] bg-[#1E2C3E] text-[#F5D57A]'
-              : 'border-[#253547] bg-[#15202E] text-[#CBD5E1] hover:border-[#49617D] hover:text-white'
-          }`}
+          className={dockBtnClass(activeDrawer === 'log')}
         >
           <ScrollText className="h-3.5 w-3.5 text-[#94A3B8]" />
           <span>Dispacci ({campaign.events.length})</span>
         </button>
 
-        <div className="ml-auto hidden items-center gap-3 text-[11px] text-[#8E9FAD] xl:flex">
+        <div className="ml-auto hidden items-center gap-2.5 text-[11px] text-[#8E9FAD] xl:flex whitespace-nowrap">
           {campaign.theater && campaign.theater !== 'world' && (
             <>
               <span className="font-medium text-[#E5C068]">
                 {campaign.theater === 'custom' && campaign.customContinents
-                  ? `Custom: ${formatContinentsSummary(campaign.customContinents)}`
-                  : `Teatro: ${THEATER_LABELS[campaign.theater]}`}
+                  ? formatContinentsSummary(campaign.customContinents)
+                  : THEATER_LABELS[campaign.theater]}
               </span>
               <span aria-hidden="true">·</span>
             </>
           )}
-          <span className="inline-flex items-center gap-1">
-            <Factory className="h-3.5 w-3.5 text-[#C89B3C]" />
-            Infrastrutture Lv.{player.infrastructure}
-          </span>
+          <span>Infra Lv.{player.infrastructure}</span>
           <span aria-hidden="true">·</span>
-          <span className="inline-flex items-center gap-1">
-            <Users className="h-3.5 w-3.5 text-[#7DD3FC]" />
-            Pop. {formatManpower(player.population)}
-          </span>
+          <span>Pop. {formatManpower(player.population)}</span>
         </div>
       </nav>
     </>
