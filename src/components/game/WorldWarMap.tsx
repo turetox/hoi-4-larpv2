@@ -374,6 +374,14 @@ export function WorldWarMap({
     return set;
   }, [campaign, player.slug, provincesList, selectedArmies.length]);
 
+  const selectedPathProvIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const a of selectedArmies) {
+      for (const pid of a.path) set.add(pid);
+    }
+    return set;
+  }, [selectedArmies]);
+
   // Live hover path previews for all selected armies -> hovered province
   const hoverPathPreviews = useMemo(() => {
     if (!hoveredProvId || selectedArmies.length === 0) return [];
@@ -890,7 +898,7 @@ export function WorldWarMap({
             const isPlayerOwned = prov.ownerSlug === player.slug;
             const isHovered = prov.id === hoveredProvId;
             const isReachable = reachablePreviewSet.has(prov.id);
-            const isInSelectedPath = selectedArmies.some((a) => a.path.includes(prov.id));
+            const isInSelectedPath = selectedPathProvIds.has(prov.id);
 
             const fill = getProvinceFillColor(prov, owner, campaign, lensMode);
             const borderRedrawn = prov.ownerSlug !== prov.originalSlug;
