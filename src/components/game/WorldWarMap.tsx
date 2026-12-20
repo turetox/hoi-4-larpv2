@@ -181,47 +181,240 @@ function buildStarPoints(cx: number, cy: number, outerR: number, innerR: number)
   return pts.join(' ');
 }
 
-function getProvinceFillColor(
+interface ActiveClaimMeta {
+  hasPlayerClaim: boolean;
+  hasForeignOnPlayer: boolean;
+  count: number;
+}
+
+function getProvinceFillColorFast(
   prov: ProvinceTile,
-  owner: NationRuntimeState | undefined,
-  campaign: CampaignState,
+  nationFillBySlug: Record<string, string>,
+  activeClaimsByProvince: Record<string, ActiveClaimMeta>,
+  playerSlug: string,
   lensMode: MapLensMode
 ): string {
   if (lensMode === 'terrain') {
     return TERRAIN_MODIFIERS[prov.terrain]?.mapColor ?? '#6E7F5B';
   }
-  if (!owner) return '#27384B';
   if (lensMode === 'claims') {
-    const activeClaims = getActiveClaimsOnProvince(campaign.claims ?? [], campaign.provinces, prov.id);
-    const playerClaimsThis = activeClaims.some((c) => c.claimantSlug === campaign.playerSlug);
-    const foreignClaimsPlayerTile =
-      prov.ownerSlug === campaign.playerSlug &&
-      activeClaims.some((c) => c.claimantSlug !== campaign.playerSlug);
-    if (playerClaimsThis) return '#D97706';
-    if (foreignClaimsPlayerTile) return '#B91C1C';
-    if (activeClaims.length > 0) return '#7C3AED';
-    if (prov.ownerSlug === campaign.playerSlug) return '#2D5A4B';
+    const claimMeta = activeClaimsByProvince[prov.id];
+    if (claimMeta) {
+      if (claimMeta.hasPlayerClaim) return '#D97706';
+      if (claimMeta.hasForeignOnPlayer) return '#B91C1C';
+      return '#7C3AED';
+    }
+    if (prov.ownerSlug === playerSlug) return '#2D5A4B';
     return '#243242';
   }
-  if (lensMode === 'ideology') {
-    return getSubIdeologySpec(owner.subIdeology).color || IDEOLOGY_COLORS[owner.rulingIdeology] || '#64748B';
-  }
-  if (lensMode === 'strength') {
-    if (owner.powerScore >= 82) return '#C53030';
-    if (owner.powerScore >= 65) return '#D96B27';
-    if (owner.powerScore >= 45) return '#C6922C';
-    if (owner.powerScore >= 28) return '#3B6FA8';
-    return '#475569';
-  }
-  // Authentic HoI4 cartographic political color!
-  if (prov.ownerSlug === campaign.playerSlug) {
-    return owner.mapColor || '#4E8F5B';
-  }
-  if (isAtWarWith(campaign, campaign.playerSlug, prov.ownerSlug)) {
-    return '#9E2A2B';
-  }
-  return owner.mapColor || '#546E85';
+  return nationFillBySlug[prov.ownerSlug] ?? '#27384B';
 }
+
+interface BaseProvincesLayerProps {
+  provincesList: ProvinceTile[];
+  nationFillBySlug: Record<string, string>;
+  activeClaimsByProvince: Record<string, ActiveClaimMeta>;
+  lensMode: MapLensMode;
+  playerSlug: string;
+  selectedNationSlug: string | null;
+  hasSelectedArmies: boolean;
+  reachablePreviewSet: Set<string>;
+  selectedPathProvIds: Set<string>;
+  onProvinceClickId: (provId: string) => void;
+  onProvinceContextMenuId: (e: React.MouseEvent, provId: string) => void;
+  onProvinceHoverId: (provId: string | null) => void;
+}
+
+const BaseProvincesLayer = React.memo(function BaseProvincesLayer({
+  provincesList,
+  nationFillBySlug,
+  activeClaimsByProvince,
+  lensMode,
+  playerSlug,
+  selectedNationSlug,
+  hasSelectedArmies,
+  reachablePreviewSet,
+  selectedPathProvIds,
+  onProvinceClickId,
+  onProvinceContextMenuId,
+  onProvinceHoverId,
+}: BaseProvincesLayerProps) {
+  const occupiedProvs = useMemo(
+    () => provincesList.filter((p) => p.controllerSlug !== p.ownerSlug),
+    [provincesList]
+  );
+
+  const handleClick = useCallback(
+    (e: React.MouseEvent<SVGGElement>) => {
+      const provId = (e.target as Element | null)?.getAttribute('data-prov-id');
+      if (provId) onProvinceClickId(provId);
+    },
+    [onProvinceClickId]
+  );
+
+  const handleContextMenu = useCallback(
+    (e: React.MouseEvent<SVGGElement>) => {
+      const provId = (e.target as Element | null)?.getAttribute('data-prov-id');
+      if (provId) onProvinceContextMenuId(e, provId);
+    },
+    [onProvinceContextMenuId]
+  );
+
+  const handleMouseMove = useCallback(
+    (e: React.MouseEvent<SVGGElement>) => {
+      const provId = (e.target as Element | null)?.getAttribute('data-prov-id') ?? null;
+      onProvinceHoverId(provId);
+    },
+    [onProvinceHoverId]
+  );
+
+  const handleMouseLeave = useCallback(() => {
+    onProvinceHoverId(null);
+  }, [onProvinceHoverId]);
+
+  return (
+    <>
+      {/* LAYER 1: Real Natural Earth Clipped Land Provinces (Single flat <path> per tile + event delegation) */}
+      <g
+        onClick={handleClick}
+        onContextMenu={handleContextMenu}
+        onMouseMove={handleMouseMove}
+        onMouseLeave={handleMouseLeave}
+        style={{ cursor: hasSelectedArmies ? 'crosshair' : 'pointer' }}
+      >
+        {provincesList.map((prov) => {
+          const isSelectedNation = prov.ownerSlug === selectedNationSlug;
+          const isPlayerOwned = prov.ownerSlug === playerSlug;
+          const isReachable = hasSelectedArmies && reachablePreviewSet.has(prov.id);
+          const isInSelectedPath = hasSelectedArmies && selectedPathProvIds.has(prov.id);
+          const borderRedrawn = prov.ownerSlug !== prov.originalSlug;
+
+          const fill = getProvinceFillColorFast(
+            prov,
+            nationFillBySlug,
+            activeClaimsByProvince,
+            playerSlug,
+            lensMode
+          );
+
+          const strokeColor = isInSelectedPath
+            ? '#F5D57A'
+            : isReachable
+              ? '#7DD3FC'
+              : isSelectedNation
+                ? '#CBD5E1'
+                : isPlayerOwned
+                  ? '#D6B35E'
+                  : '#0F1B29';
+
+          const strokeW = isInSelectedPath
+            ? 2.0
+            : borderRedrawn
+              ? 1.25
+              : isSelectedNation || isPlayerOwned
+                ? 0.65
+                : 0.42;
+
+          const strokeOpacity =
+            isInSelectedPath || isReachable || borderRedrawn
+              ? 0.94
+              : isSelectedNation || isPlayerOwned
+                ? 0.46
+                : 0.36;
+
+          return (
+            <path
+              key={prov.id}
+              data-prov-id={prov.id}
+              d={prov.svgPath}
+              fill={fill}
+              fillOpacity={isSelectedNation || isPlayerOwned ? 0.88 : 0.79}
+              stroke={strokeColor}
+              strokeOpacity={strokeOpacity}
+              strokeWidth={strokeW}
+              strokeLinejoin="round"
+              vectorEffect="non-scaling-stroke"
+            />
+          );
+        })}
+      </g>
+
+      {/* Live Occupation Overlay (only occupied tiles — typically 0–50 paths instead of 6,200+) */}
+      {occupiedProvs.length > 0 && (
+        <g style={{ pointerEvents: 'none' }}>
+          {occupiedProvs.map((prov) => (
+            <path
+              key={`occ_${prov.id}`}
+              d={prov.svgPath}
+              fill={
+                prov.controllerSlug === playerSlug
+                  ? 'url(#occupied-player-hatch)'
+                  : 'url(#occupied-enemy-hatch)'
+              }
+              stroke={prov.controllerSlug === playerSlug ? '#F5D57A' : '#F87171'}
+              strokeWidth={1.35}
+              vectorEffect="non-scaling-stroke"
+            />
+          ))}
+        </g>
+      )}
+    </>
+  );
+});
+
+interface RegionAndNationOutlinesLayerProps {
+  regionOutlineEntries: { regionId: string; d: string }[];
+  intactNationOutlines: { slug: string; d: string }[];
+  playerSlug: string;
+  selectedNationSlug: string | null;
+}
+
+const RegionAndNationOutlinesLayer = React.memo(function RegionAndNationOutlinesLayer({
+  regionOutlineEntries,
+  intactNationOutlines,
+  playerSlug,
+  selectedNationSlug,
+}: RegionAndNationOutlinesLayerProps) {
+  return (
+    <>
+      {regionOutlineEntries.length > 0 && (
+        <g style={{ pointerEvents: 'none' }}>
+          {regionOutlineEntries.map(({ regionId, d }) => (
+            <path
+              key={`reg_outline_${regionId}`}
+              d={d}
+              fill="none"
+              stroke="#08121D"
+              strokeWidth={0.95}
+              strokeOpacity={0.62}
+              strokeLinejoin="round"
+              vectorEffect="non-scaling-stroke"
+            />
+          ))}
+        </g>
+      )}
+
+      <g style={{ pointerEvents: 'none' }}>
+        {intactNationOutlines.map(({ slug, d }) => {
+          const isPlayer = slug === playerSlug;
+          const isSelected = slug === selectedNationSlug;
+          return (
+            <path
+              key={`outline_${slug}`}
+              d={d}
+              fill="none"
+              stroke={isSelected ? '#F8FAFC' : isPlayer ? '#E5C068' : '#060E17'}
+              strokeWidth={isSelected ? 2.35 : isPlayer ? 2.1 : 1.55}
+              strokeLinejoin="round"
+              strokeOpacity={isSelected || isPlayer ? 0.95 : 0.82}
+              vectorEffect="non-scaling-stroke"
+            />
+          );
+        })}
+      </g>
+    </>
+  );
+});
 
 export function WorldWarMap({
   campaign,
@@ -320,12 +513,37 @@ export function WorldWarMap({
   }, [containerAspect, computeDefaultViewBox]);
 
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const liveViewBoxRef = useRef<[number, number, number, number]>(viewBox);
+  liveViewBoxRef.current = viewBox;
+  const rafPanIdRef = useRef<number | null>(null);
+  const wheelSyncTimerRef = useRef<number | null>(null);
   const dragStartRef = useRef<{
     clientX: number;
     clientY: number;
     startVb: [number, number, number, number];
     moved: boolean;
   } | null>(null);
+  const isDraggingRef = useRef<boolean>(false);
+
+  // Clean up any pending rAF / wheel timer on unmount
+  useEffect(() => {
+    return () => {
+      if (rafPanIdRef.current !== null) cancelAnimationFrame(rafPanIdRef.current);
+      if (wheelSyncTimerRef.current !== null) window.clearTimeout(wheelSyncTimerRef.current);
+    };
+  }, []);
+
+  const applyViewBoxImmediate = useCallback((vb: [number, number, number, number]) => {
+    liveViewBoxRef.current = vb;
+    if (rafPanIdRef.current !== null) return;
+    rafPanIdRef.current = requestAnimationFrame(() => {
+      rafPanIdRef.current = null;
+      const svg = svgRef.current;
+      if (!svg) return;
+      const cur = liveViewBoxRef.current;
+      svg.setAttribute('viewBox', `${cur[0]} ${cur[1]} ${cur[2]} ${cur[3]}`);
+    });
+  }, []);
 
   const player = campaign.nations[campaign.playerSlug];
   // Paint larger nations first, then small enclaves, then microstates LAST so Andorra & enclaves sit on top of neighbors
@@ -342,6 +560,14 @@ export function WorldWarMap({
     () => provincesList.filter((p) => MICROSTATE_SLUGS.has(p.ownerSlug)),
     [provincesList]
   );
+  const capitalProvinces = useMemo(
+    () => provincesList.filter((p) => p.isCapital),
+    [provincesList]
+  );
+  const majorCityProvinces = useMemo(
+    () => provincesList.filter((p) => !p.isCapital && p.victoryPoints >= 6),
+    [provincesList]
+  );
   const playerArmies = useMemo(
     () => campaign.armies.filter((a) => a.ownerSlug === player.slug),
     [campaign.armies, player.slug]
@@ -356,31 +582,97 @@ export function WorldWarMap({
 
   const selectedArmy: ArmyUnit | null = selectedArmies[0] ?? null;
 
+  const emptyStringSetRef = useRef<Set<string>>(new Set());
+
   // Highlight provinces reachable for any currently selected army (own, allied, or warring enemy tiles)
   const reachablePreviewSet = useMemo(() => {
+    if (selectedArmies.length === 0) return emptyStringSetRef.current;
     const set = new Set<string>();
-    if (selectedArmies.length === 0) return set;
+    const warEnemySet = new Set<string>();
+    for (const w of campaign.wars) {
+      const atk = w.attackers ?? [w.attackerSlug];
+      const def = w.defenders ?? [w.defenderSlug];
+      if (atk.includes(player.slug)) {
+        for (const s of def) warEnemySet.add(s);
+      } else if (def.includes(player.slug)) {
+        for (const s of atk) warEnemySet.add(s);
+      }
+    }
     for (const p of provincesList) {
       if (
         p.ownerSlug === player.slug ||
         p.controllerSlug === player.slug ||
-        isAtWarWith(campaign, player.slug, p.controllerSlug) ||
-        isAtWarWith(campaign, player.slug, p.ownerSlug) ||
+        warEnemySet.has(p.controllerSlug) ||
+        warEnemySet.has(p.ownerSlug) ||
         campaign.nations[p.controllerSlug]?.puppetOf === player.slug
       ) {
         set.add(p.id);
       }
     }
     return set;
-  }, [campaign, player.slug, provincesList, selectedArmies.length]);
+  }, [campaign.wars, campaign.nations, player.slug, provincesList, selectedArmies.length]);
 
   const selectedPathProvIds = useMemo(() => {
+    if (selectedArmies.length === 0) return emptyStringSetRef.current;
+    let totalLen = 0;
+    for (const a of selectedArmies) totalLen += a.path.length;
+    if (totalLen === 0) return emptyStringSetRef.current;
     const set = new Set<string>();
     for (const a of selectedArmies) {
       for (const pid of a.path) set.add(pid);
     }
     return set;
   }, [selectedArmies]);
+
+  // Stable nation visual fill-color map: keeps identical reference across daily PP/manpower ticks!
+  const nationFillCacheRef = useRef<{ sig: string; map: Record<string, string> }>({
+    sig: '',
+    map: {},
+  });
+  const nationFillBySlug = useMemo(() => {
+    const warEnemySet = new Set<string>();
+    if (lensMode === 'political') {
+      for (const w of campaign.wars) {
+        const atk = w.attackers ?? [w.attackerSlug];
+        const def = w.defenders ?? [w.defenderSlug];
+        if (atk.includes(player.slug)) {
+          for (const s of def) warEnemySet.add(s);
+        } else if (def.includes(player.slug)) {
+          for (const s of atk) warEnemySet.add(s);
+        }
+      }
+    }
+    const nextMap: Record<string, string> = {};
+    let sig = `${lensMode}|${player.slug}|`;
+    for (const [slug, owner] of Object.entries(campaign.nations)) {
+      let color: string;
+      if (lensMode === 'ideology') {
+        color =
+          getSubIdeologySpec(owner.subIdeology).color ||
+          IDEOLOGY_COLORS[owner.rulingIdeology] ||
+          '#64748B';
+      } else if (lensMode === 'strength') {
+        if (owner.powerScore >= 82) color = '#C53030';
+        else if (owner.powerScore >= 65) color = '#D96B27';
+        else if (owner.powerScore >= 45) color = '#C6922C';
+        else if (owner.powerScore >= 28) color = '#3B6FA8';
+        else color = '#475569';
+      } else if (slug === player.slug) {
+        color = owner.mapColor || '#4E8F5B';
+      } else if (warEnemySet.has(slug)) {
+        color = '#9E2A2B';
+      } else {
+        color = owner.mapColor || '#546E85';
+      }
+      nextMap[slug] = color;
+      sig += `${slug}:${color};`;
+    }
+    if (nationFillCacheRef.current.sig === sig) {
+      return nationFillCacheRef.current.map;
+    }
+    nationFillCacheRef.current = { sig, map: nextMap };
+    return nextMap;
+  }, [campaign.nations, campaign.wars, lensMode, player.slug]);
 
   // Live hover path previews for all selected armies -> hovered province
   const hoverPathPreviews = useMemo(() => {
@@ -401,6 +693,14 @@ export function WorldWarMap({
   }, [campaign, hoveredProvId, selectedArmies]);
 
   // Compute dynamic label centers per active nation based on its owned provinces
+  const annexedKey = useMemo(() => {
+    const annexed: string[] = [];
+    for (const [slug, n] of Object.entries(campaign.nations)) {
+      if (n.annexedBy) annexed.push(slug);
+    }
+    return annexed.join(',');
+  }, [campaign.nations]);
+
   const nationLabelAnchors = useMemo(() => {
     const anchors: { nation: NationRuntimeState; x: number; y: number; provCount: number }[] = [];
     const byOwner: Record<string, ProvinceTile[]> = {};
@@ -420,7 +720,7 @@ export function WorldWarMap({
       });
     }
     return anchors;
-  }, [campaign.nations, provincesList]);
+  }, [annexedKey, provincesList]);
 
   const customCacheSuffix = useMemo(
     () =>
@@ -454,7 +754,7 @@ export function WorldWarMap({
       list.push({ slug, d });
     }
     return list;
-  }, [campaign.era, campaign.theater, customCacheSuffix, campaign.nations, provincesList]);
+  }, [campaign.era, campaign.theater, customCacheSuffix, annexedKey, provincesList]);
 
   const regionOutlineEntries = useMemo(() => {
     const cached = getCachedEraRegionOutlinePaths(
@@ -474,6 +774,14 @@ export function WorldWarMap({
     }
     return list;
   }, [campaign.era, campaign.theater, customCacheSuffix, provincesList]);
+
+  const regionOutlineById = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const entry of regionOutlineEntries) {
+      map[entry.regionId] = entry.d;
+    }
+    return map;
+  }, [regionOutlineEntries]);
 
   const regionStatsById = useMemo(() => {
     const map: Record<string, { tileCount: number; totalVp: number; regionName: string }> = {};
@@ -516,9 +824,9 @@ export function WorldWarMap({
   const hoveredOwner = hoveredProv ? campaign.nations[hoveredProv.ownerSlug] : null;
   const hoveredController = hoveredProv ? campaign.nations[hoveredProv.controllerSlug] : null;
 
-  // Precompute active territorial claims indexed by provinceId for fast SVG rendering
+  // Precompute active territorial claims indexed by provinceId for fast SVG rendering (stable across daily PP ticks!)
   const activeClaimsByProvince = useMemo(() => {
-    const map: Record<string, { hasPlayerClaim: boolean; hasForeignOnPlayer: boolean; count: number }> = {};
+    const map: Record<string, ActiveClaimMeta> = {};
     for (const claim of campaign.claims ?? []) {
       const prov = campaign.provinces[claim.provinceId];
       if (!prov || prov.ownerSlug === claim.claimantSlug) continue;
@@ -533,7 +841,7 @@ export function WorldWarMap({
       map[prov.id] = prev;
     }
     return map;
-  }, [campaign.claims, campaign.nations, campaign.provinces, player.slug]);
+  }, [campaign.claims, annexedKey, campaign.provinces, player.slug]);
 
   const zoomScale = MAP_WIDTH / viewBox[2];
   const isRegionalTheater = Boolean(
@@ -589,18 +897,35 @@ export function WorldWarMap({
     userMovedCameraRef.current = true;
     const safeAspect = Math.max(0.65, Math.min(3.2, containerAspect || 1.72));
     const maxW = Math.max(MAP_WIDTH, MAP_HEIGHT * safeAspect * 1.15);
-    setViewBox(([vx, vy, vw, vh]) => {
-      const nextW = Math.max(75, Math.min(maxW, vw * factor));
-      const nextH = nextW / safeAspect;
-      const cx = vx + vw / 2;
-      const cy = vy + vh / 2;
-      return clampViewBox(cx - nextW / 2, cy - nextH / 2, nextW, nextH);
-    });
+    const [vx, vy, vw, vh] = liveViewBoxRef.current;
+    const nextW = Math.max(75, Math.min(maxW, vw * factor));
+    const nextH = nextW / safeAspect;
+    const cx = vx + vw / 2;
+    const cy = vy + vh / 2;
+    const nextVb = clampViewBox(cx - nextW / 2, cy - nextH / 2, nextW, nextH);
+    setViewBox(nextVb);
   };
 
   const handleWheel = (e: React.WheelEvent<SVGSVGElement>) => {
     e.preventDefault();
-    handleZoom(e.deltaY > 0 ? 1.18 : 0.84);
+    userMovedCameraRef.current = true;
+    const factor = e.deltaY > 0 ? 1.18 : 0.84;
+    const safeAspect = Math.max(0.65, Math.min(3.2, containerAspect || 1.72));
+    const maxW = Math.max(MAP_WIDTH, MAP_HEIGHT * safeAspect * 1.15);
+    const [vx, vy, vw, vh] = liveViewBoxRef.current;
+    const nextW = Math.max(75, Math.min(maxW, vw * factor));
+    const nextH = nextW / safeAspect;
+    const cx = vx + vw / 2;
+    const cy = vy + vh / 2;
+    const nextVb = clampViewBox(cx - nextW / 2, cy - nextH / 2, nextW, nextH);
+    applyViewBoxImmediate(nextVb);
+    if (wheelSyncTimerRef.current !== null) {
+      window.clearTimeout(wheelSyncTimerRef.current);
+    }
+    wheelSyncTimerRef.current = window.setTimeout(() => {
+      wheelSyncTimerRef.current = null;
+      setViewBox(liveViewBoxRef.current);
+    }, 75);
   };
 
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
@@ -608,7 +933,7 @@ export function WorldWarMap({
     dragStartRef.current = {
       clientX: e.clientX,
       clientY: e.clientY,
-      startVb: viewBox,
+      startVb: liveViewBoxRef.current,
       moved: false,
     };
   };
@@ -619,32 +944,41 @@ export function WorldWarMap({
     const dxPx = e.clientX - drag.clientX;
     const dyPx = e.clientY - drag.clientY;
     if (!drag.moved && Math.hypot(dxPx, dyPx) < 6) return;
-    drag.moved = true;
-    userMovedCameraRef.current = true;
-    setIsDragging(true);
+    if (!drag.moved) {
+      drag.moved = true;
+      userMovedCameraRef.current = true;
+      isDraggingRef.current = true;
+      setIsDragging(true);
+    }
 
     const rect = svgRef.current.getBoundingClientRect();
     const scaleX = drag.startVb[2] / Math.max(1, rect.width);
     const scaleY = drag.startVb[3] / Math.max(1, rect.height);
-    setViewBox(
-      clampViewBox(
-        drag.startVb[0] - dxPx * scaleX,
-        drag.startVb[1] - dyPx * scaleY,
-        drag.startVb[2],
-        drag.startVb[3]
-      )
+    const nextVb = clampViewBox(
+      drag.startVb[0] - dxPx * scaleX,
+      drag.startVb[1] - dyPx * scaleY,
+      drag.startVb[2],
+      drag.startVb[3]
     );
+    applyViewBoxImmediate(nextVb);
   };
 
   const handlePointerUp = () => {
+    const wasMoved = Boolean(dragStartRef.current?.moved);
     dragStartRef.current = null;
-    if (isDragging) {
-      window.setTimeout(() => setIsDragging(false), 30);
+    if (wasMoved) {
+      setViewBox(liveViewBoxRef.current);
+    }
+    if (isDraggingRef.current) {
+      window.setTimeout(() => {
+        isDraggingRef.current = false;
+        setIsDragging(false);
+      }, 30);
     }
   };
 
   const handleProvinceClick = (prov: ProvinceTile) => {
-    if (isDragging) return;
+    if (isDraggingRef.current) return;
 
     // If one or more player armies are selected, try ordering ALL of them to march here!
     if (selectedArmies.length > 0) {
@@ -715,12 +1049,39 @@ export function WorldWarMap({
     }
   };
 
+  // Ref-backed stable delegated handlers so BaseProvincesLayer never receives new callback identities
+  const latestHandlersRef = useRef({
+    campaign,
+    handleProvinceClick,
+    handleProvinceContextMenu,
+  });
+  latestHandlersRef.current = {
+    campaign,
+    handleProvinceClick,
+    handleProvinceContextMenu,
+  };
+
+  const onProvinceClickId = useCallback((provId: string) => {
+    const prov = latestHandlersRef.current.campaign.provinces[provId];
+    if (prov) latestHandlersRef.current.handleProvinceClick(prov);
+  }, []);
+
+  const onProvinceContextMenuId = useCallback((e: React.MouseEvent, provId: string) => {
+    const prov = latestHandlersRef.current.campaign.provinces[provId];
+    if (prov) latestHandlersRef.current.handleProvinceContextMenu(e, prov);
+  }, []);
+
+  const onProvinceHoverId = useCallback((provId: string | null) => {
+    if (isDraggingRef.current) return;
+    setHoveredProvId((prev) => (prev === provId ? prev : provId));
+  }, []);
+
   const centerOnProvince = (provId: string) => {
     const prov = campaign.provinces[provId];
     if (!prov) return;
     userMovedCameraRef.current = true;
     const safeAspect = Math.max(0.65, Math.min(3.2, containerAspect || 1.72));
-    const w = Math.min(viewBox[2], 320);
+    const w = Math.min(liveViewBoxRef.current[2], 320);
     const h = w / safeAspect;
     setViewBox(clampViewBox(prov.center[0] - w / 2, prov.center[1] - h / 2, w, h));
   };
@@ -733,7 +1094,7 @@ export function WorldWarMap({
     if (anchor) {
       userMovedCameraRef.current = true;
       const safeAspect = Math.max(0.65, Math.min(3.2, containerAspect || 1.72));
-      const w = Math.min(viewBox[2], 260);
+      const w = Math.min(liveViewBoxRef.current[2], 260);
       const h = w / safeAspect;
       setViewBox(clampViewBox(anchor.x - w / 2, anchor.y - h / 2, w, h));
     }
@@ -889,163 +1250,88 @@ export function WorldWarMap({
           />
         )}
 
-        {/* LAYER 1: Real Natural Earth Clipped Land Provinces ("Appezzamenti di Terreno") */}
-        <g>
-          {provincesList.map((prov) => {
-            const owner = campaign.nations[prov.ownerSlug];
-            const isOccupied = prov.controllerSlug !== prov.ownerSlug;
-            const isSelectedNation = prov.ownerSlug === selectedNationSlug;
-            const isPlayerOwned = prov.ownerSlug === player.slug;
-            const isHovered = prov.id === hoveredProvId;
-            const isReachable = reachablePreviewSet.has(prov.id);
-            const isInSelectedPath = selectedPathProvIds.has(prov.id);
+        {/* LAYER 1: Memoized Base Provinces + Occupation Overlay (zero re-render on hover/pan/zoom/peacetime ticks!) */}
+        <BaseProvincesLayer
+          provincesList={provincesList}
+          nationFillBySlug={nationFillBySlug}
+          activeClaimsByProvince={activeClaimsByProvince}
+          lensMode={lensMode}
+          playerSlug={player.slug}
+          selectedNationSlug={selectedNationSlug}
+          hasSelectedArmies={selectedArmies.length > 0}
+          reachablePreviewSet={reachablePreviewSet}
+          selectedPathProvIds={selectedPathProvIds}
+          onProvinceClickId={onProvinceClickId}
+          onProvinceContextMenuId={onProvinceContextMenuId}
+          onProvinceHoverId={onProvinceHoverId}
+        />
 
-            const fill = getProvinceFillColor(prov, owner, campaign, lensMode);
-            const borderRedrawn = prov.ownerSlug !== prov.originalSlug;
-            const isSameHoveredRegion =
-              Boolean(hoveredProvId) &&
-              !isHovered &&
-              Boolean(prov.regionId) &&
-              prov.regionId === campaign.provinces[hoveredProvId!]?.regionId;
-            const strokeColor = isHovered
-              ? '#FFF5D1'
-              : isInSelectedPath
-                ? '#F5D57A'
-                : isSameHoveredRegion
-                  ? '#93C5FD'
-                  : isReachable && selectedArmies.length > 0
-                    ? '#7DD3FC'
-                    : isSelectedNation
-                      ? '#CBD5E1'
-                      : isPlayerOwned
-                        ? '#D6B35E'
-                        : '#0F1B29';
+        {/* LAYER 1A-REGIONS & 1B-NATIONS: Memoized Administrative Region & National Borders */}
+        <RegionAndNationOutlinesLayer
+          regionOutlineEntries={regionOutlineEntries}
+          intactNationOutlines={intactNationOutlines}
+          playerSlug={player.slug}
+          selectedNationSlug={selectedNationSlug}
+        />
 
-            const strokeW =
-              (isHovered || isInSelectedPath
-                ? 1.45
-                : isSameHoveredRegion
-                  ? 0.55
-                  : borderRedrawn
-                    ? 0.85
-                    : isSelectedNation || isPlayerOwned
-                      ? 0.36
-                      : 0.25) / Math.pow(zoomScale, 0.55);
-
-            const strokeOpacity =
-              isHovered || isInSelectedPath || isReachable || borderRedrawn
-                ? 0.96
-                : isSameHoveredRegion
-                  ? 0.65
-                  : isSelectedNation || isPlayerOwned
-                    ? 0.44
-                    : 0.34;
-
-            return (
-              <g
-                key={prov.id}
-                onClick={() => handleProvinceClick(prov)}
-                onContextMenu={(e) => handleProvinceContextMenu(e, prov)}
-                onMouseEnter={() => setHoveredProvId(prov.id)}
-                onMouseLeave={() => setHoveredProvId((prev) => (prev === prov.id ? null : prev))}
-                style={{ cursor: selectedArmies.length > 0 ? 'crosshair' : 'pointer' }}
-                role="button"
-                tabIndex={0}
-                aria-label={`Tile ${prov.name} — Regione ${prov.regionName || prov.name} (${owner?.name ?? prov.ownerSlug}${isOccupied ? `, occupato da ${campaign.nations[prov.controllerSlug]?.name ?? prov.controllerSlug}` : ''})`}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    handleProvinceClick(prov);
-                  }
-                }}
-              >
-                <path
-                  d={prov.svgPath}
-                  fill={fill}
-                  fillOpacity={
-                    isHovered
-                      ? 0.97
-                      : isSameHoveredRegion
-                        ? 0.91
-                        : isSelectedNation || isPlayerOwned
-                          ? 0.88
-                          : 0.79
-                  }
-                  stroke={strokeColor}
-                  strokeOpacity={strokeOpacity}
-                  strokeWidth={strokeW}
-                  strokeLinejoin="round"
-                />
-                {/* Live Occupation Overlay when troops have conquered this tile during war! */}
-                {isOccupied && (
-                  <path
-                    d={prov.svgPath}
-                    fill={
-                      prov.controllerSlug === player.slug
-                        ? 'url(#occupied-player-hatch)'
-                        : 'url(#occupied-enemy-hatch)'
-                    }
-                    stroke={prov.controllerSlug === player.slug ? '#F5D57A' : '#F87171'}
-                    strokeWidth={0.9 / Math.pow(zoomScale, 0.55)}
-                    style={{ pointerEvents: 'none' }}
-                  />
-                )}
-              </g>
-            );
-          })}
-        </g>
-
-        {/* LAYER 1A-REGIONS: Real Administrative/Geographic Region Borders (intermediate weight between sub-tiles & nations) */}
-        {regionOutlineEntries.length > 0 && (
+        {/* LAYER 1A-HOVER: Ultra-lightweight 2-element Hover Overlay (diffs 2 nodes instead of 20,000!) */}
+        {hoveredProv && (
           <g style={{ pointerEvents: 'none' }}>
-            {regionOutlineEntries.map(({ regionId, d }) => {
-              const isHoveredRegion = Boolean(hoveredProvId) && campaign.provinces[hoveredProvId!]?.regionId === regionId;
+            {hoveredProv.regionId && regionOutlineById[hoveredProv.regionId] && (
+              <path
+                d={regionOutlineById[hoveredProv.regionId]}
+                fill="none"
+                stroke="#93C5FD"
+                strokeWidth={2.0}
+                strokeOpacity={0.92}
+                strokeLinejoin="round"
+                vectorEffect="non-scaling-stroke"
+              />
+            )}
+            <path
+              d={hoveredProv.svgPath}
+              fill="#FFFFFF"
+              fillOpacity={0.14}
+              stroke="#FFF5D1"
+              strokeWidth={2.2}
+              strokeOpacity={0.96}
+              strokeLinejoin="round"
+              vectorEffect="non-scaling-stroke"
+            />
+          </g>
+        )}
+
+        {/* LAYER 1A-EMPIRE: Golden Historical Empire Target Borders Overlay (O(K) direct lookup) */}
+        {highlightedProvinceIds && highlightedProvinceIds.size > 0 && (
+          <g style={{ pointerEvents: 'none' }}>
+            {Array.from(highlightedProvinceIds).map((pid) => {
+              const prov = campaign.provinces[pid];
+              if (!prov) return null;
+              const isHeld =
+                prov.ownerSlug === player.slug || prov.controllerSlug === player.slug;
               return (
                 <path
-                  key={`reg_outline_${regionId}`}
-                  d={d}
-                  fill="none"
-                  stroke={isHoveredRegion ? '#93C5FD' : '#08121D'}
-                  strokeWidth={(isHoveredRegion ? 1.25 : 0.64) / Math.pow(zoomScale, 0.55)}
-                  strokeOpacity={isHoveredRegion ? 0.92 : 0.62}
+                  key={`emp_hl_${prov.id}`}
+                  d={prov.svgPath}
+                  fill={isHeld ? '#34D399' : '#F5D57A'}
+                  fillOpacity={isHeld ? 0.22 : 0.32}
+                  stroke={isHeld ? '#6EE7B7' : '#FDE68A'}
+                  strokeWidth={2.0}
+                  strokeDasharray="4 2.5"
                   strokeLinejoin="round"
+                  vectorEffect="non-scaling-stroke"
                 />
               );
             })}
           </g>
         )}
 
-        {/* LAYER 1A-EMPIRE: Golden Historical Empire Target Borders Overlay (from Imperi Formabili) */}
-        {highlightedProvinceIds && highlightedProvinceIds.size > 0 && (
-          <g style={{ pointerEvents: 'none' }}>
-            {provincesList
-              .filter((p) => highlightedProvinceIds.has(p.id))
-              .map((prov) => {
-                const isHeld =
-                  prov.ownerSlug === player.slug || prov.controllerSlug === player.slug;
-                return (
-                  <path
-                    key={`emp_hl_${prov.id}`}
-                    d={prov.svgPath}
-                    fill={isHeld ? '#34D399' : '#F5D57A'}
-                    fillOpacity={isHeld ? 0.22 : 0.32}
-                    stroke={isHeld ? '#6EE7B7' : '#FDE68A'}
-                    strokeWidth={1.35 / Math.pow(zoomScale, 0.55)}
-                    strokeDasharray={`${3.2 / Math.pow(zoomScale, 0.55)} ${2 / Math.pow(zoomScale, 0.55)}`}
-                    strokeLinejoin="round"
-                  />
-                );
-              })}
-          </g>
-        )}
-
-        {/* LAYER 1A-CLAIMS: Territorial Claims Overlay (Full detail in 'claims' lens, subtle gold outline for player claims in political lens) */}
+        {/* LAYER 1A-CLAIMS: Territorial Claims Overlay (O(K) over claimed tiles only, never scanning 6,200+ tiles!) */}
         <g style={{ pointerEvents: 'none' }}>
-          {provincesList.map((prov) => {
-            const claimMeta = activeClaimsByProvince[prov.id];
-            if (!claimMeta) return null;
+          {Object.entries(activeClaimsByProvince).map(([provId, claimMeta]) => {
             if (lensMode !== 'claims' && !claimMeta.hasPlayerClaim) return null;
-            const s = 1 / Math.pow(zoomScale, 0.55);
+            const prov = campaign.provinces[provId];
+            if (!prov) return null;
             return (
               <path
                 key={`claim_ov_${prov.id}`}
@@ -1067,30 +1353,10 @@ export function WorldWarMap({
                       ? '#FCA5A5'
                       : '#C4B5FD'
                 }
-                strokeWidth={(lensMode === 'claims' ? 1.3 : 0.85) * s}
-                strokeDasharray={`${3 * s} ${2 * s}`}
+                strokeWidth={lensMode === 'claims' ? 1.9 : 1.3}
+                strokeDasharray="4 2.5"
                 strokeLinejoin="round"
-              />
-            );
-          })}
-        </g>
-
-        {/* LAYER 1B: Crisp Outer National Borders (distinguishing countries from internal parcels) */}
-        <g style={{ pointerEvents: 'none' }}>
-          {intactNationOutlines.map(({ slug, d }) => {
-            const isPlayer = slug === player.slug;
-            const isSelected = slug === selectedNationSlug;
-            return (
-              <path
-                key={`outline_${slug}`}
-                d={d}
-                fill="none"
-                stroke={isSelected ? '#F8FAFC' : isPlayer ? '#E5C068' : '#060E17'}
-                strokeWidth={
-                  (isSelected ? 1.55 : isPlayer ? 1.45 : 1.05) / Math.pow(zoomScale, 0.55)
-                }
-                strokeLinejoin="round"
-                strokeOpacity={isSelected || isPlayer ? 0.95 : 0.82}
+                vectorEffect="non-scaling-stroke"
               />
             );
           })}
@@ -1136,7 +1402,13 @@ export function WorldWarMap({
                   cx={prov.center[0]}
                   cy={prov.center[1]}
                   r={pinR}
-                  fill={getProvinceFillColor(prov, owner, campaign, lensMode)}
+                  fill={getProvinceFillColorFast(
+                    prov,
+                    nationFillBySlug,
+                    activeClaimsByProvince,
+                    player.slug,
+                    lensMode
+                  )}
                   stroke={isHovered || isSelected ? '#FFF5D1' : isPlayerOwned ? '#E5C068' : '#E2E8F0'}
                   strokeWidth={(isHovered || isSelected ? 1.1 : 0.65) * s}
                   fillOpacity={0.95}
@@ -1325,100 +1597,118 @@ export function WorldWarMap({
             );
           })}
 
-          {/* LAYER 3B: Capital Stars (★), Major City Markers (■) & Every-Division City Dots (●) */}
-          {provincesList.map((prov) => {
-            const owner = campaign.nations[prov.ownerSlug];
-            if (!owner || owner.annexedBy) return null;
-            const isMicro = MICROSTATE_SLUGS.has(owner.slug);
-            if (isMicro && effectiveZoom < 12) return null;
-
-            const s = 1 / Math.pow(zoomScale, 0.62);
-            const cities = prov.cities ?? [];
-            const mainCity = cities.find((c) => c.isCapital) ?? cities[0];
-            if (!mainCity) return null;
-
+          {/* LAYER 3B: Capital Stars (★), Major City Markers (■) & Viewport-Culled Division City Dots (●) */}
+          {(() => {
             const qZoom = effectiveZoom + qualitySpec.cityLabelZoomBoost;
-            const showCapitalStar =
-              prov.isCapital &&
-              (isRegionalTheater ||
-                effectiveZoom >= 2.2 ||
-                owner.slug === player.slug ||
-                owner.powerScore >= 52);
-            const showMajorCityMarker =
-              !prov.isCapital &&
-              prov.victoryPoints >= 6 &&
-              (qZoom >= 3.4 || (isRegionalTheater && prov.victoryPoints >= 8));
-            const showDivisionCityMarker =
-              !prov.isCapital &&
-              !showMajorCityMarker &&
-              (qZoom >= 4.9 || (isRegionalTheater && qZoom >= 3.8));
+            const showDivisions = qZoom >= 4.9 || (isRegionalTheater && qZoom >= 3.8);
+            const showMajors = qZoom >= 3.4 || isRegionalTheater;
+            const candidates = showDivisions
+              ? provincesList
+              : showMajors
+                ? [...capitalProvinces, ...majorCityProvinces]
+                : capitalProvinces;
 
-            if (!showCapitalStar && !showMajorCityMarker && !showDivisionCityMarker) return null;
+            const padX = viewBox[2] * 0.12;
+            const padY = viewBox[3] * 0.12;
+            const minVx = viewBox[0] - padX;
+            const maxVx = viewBox[0] + viewBox[2] + padX;
+            const minVy = viewBox[1] - padY;
+            const maxVy = viewBox[1] + viewBox[3] + padY;
+            const s = 1 / Math.pow(zoomScale, 0.62);
 
-            const markerX = prov.center[0] - (prov.isCapital ? 5.2 : 0) * s;
-            const markerY = prov.center[1] + (prov.isCapital ? 6.8 : 4.2) * s;
-            const showCityText =
-              (prov.isCapital && (qZoom >= 3.6 || (isRegionalTheater && owner.powerScore >= 36))) ||
-              (showMajorCityMarker && qZoom >= 5.2) ||
-              (showDivisionCityMarker && qZoom >= 6.8);
+            return candidates.map((prov) => {
+              const [cx, cy] = prov.center;
+              if (cx < minVx || cx > maxVx || cy < minVy || cy > maxVy) return null;
 
-            return (
-              <g key={`city_vp_${prov.id}`}>
-                {showCapitalStar ? (
-                  <polygon
-                    points={buildStarPoints(markerX, markerY, 3.6 * s, 1.55 * s)}
-                    fill="#FACC15"
-                    stroke="#1C1404"
-                    strokeWidth={0.75 * s}
-                  />
-                ) : showMajorCityMarker ? (
-                  <rect
-                    x={markerX - 1.65 * s}
-                    y={markerY - 1.65 * s}
-                    width={3.3 * s}
-                    height={3.3 * s}
-                    fill={prov.victoryPoints >= 10 ? '#FDE68A' : '#E2E8F0'}
-                    stroke="#0A131E"
-                    strokeWidth={0.65 * s}
-                  />
-                ) : (
-                  <circle
-                    cx={markerX}
-                    cy={markerY}
-                    r={1.25 * s}
-                    fill="#CBD5E1"
-                    fillOpacity={0.86}
-                    stroke="#0A131E"
-                    strokeWidth={0.5 * s}
-                  />
-                )}
-                {showCityText && (
-                  <text
-                    x={markerX + (prov.isCapital ? 4.8 : showMajorCityMarker ? 3.1 : 2.3) * s}
-                    y={markerY + 1.5 * s}
-                    textAnchor="start"
-                    fill={
-                      prov.isCapital
-                        ? '#FDE68A'
-                        : showMajorCityMarker
-                          ? '#D5E0EC'
-                          : '#B7C7D8'
-                    }
-                    fillOpacity={prov.isCapital ? 0.96 : showMajorCityMarker ? 0.88 : 0.82}
-                    fontSize={(prov.isCapital ? 5.1 : showMajorCityMarker ? 4.3 : 3.6) * s}
-                    fontWeight={prov.isCapital ? 700 : 500}
-                    style={{
-                      paintOrder: 'stroke',
-                      stroke: '#071019',
-                      strokeWidth: (showDivisionCityMarker ? 1.15 : 1.4) * s,
-                    }}
-                  >
-                    {mainCity.name} ({prov.victoryPoints})
-                  </text>
-                )}
-              </g>
-            );
-          })}
+              const owner = campaign.nations[prov.ownerSlug];
+              if (!owner || owner.annexedBy) return null;
+              const isMicro = MICROSTATE_SLUGS.has(owner.slug);
+              if (isMicro && effectiveZoom < 12) return null;
+
+              const cities = prov.cities ?? [];
+              const mainCity = cities.find((c) => c.isCapital) ?? cities[0];
+              if (!mainCity) return null;
+
+              const showCapitalStar =
+                prov.isCapital &&
+                (isRegionalTheater ||
+                  effectiveZoom >= 2.2 ||
+                  owner.slug === player.slug ||
+                  owner.powerScore >= 52);
+              const showMajorCityMarker =
+                !prov.isCapital &&
+                prov.victoryPoints >= 6 &&
+                (qZoom >= 3.4 || (isRegionalTheater && prov.victoryPoints >= 8));
+              const showDivisionCityMarker =
+                !prov.isCapital && !showMajorCityMarker && showDivisions;
+
+              if (!showCapitalStar && !showMajorCityMarker && !showDivisionCityMarker) return null;
+
+              const markerX = cx - (prov.isCapital ? 5.2 : 0) * s;
+              const markerY = cy + (prov.isCapital ? 6.8 : 4.2) * s;
+              const showCityText =
+                (prov.isCapital && (qZoom >= 3.6 || (isRegionalTheater && owner.powerScore >= 36))) ||
+                (showMajorCityMarker && qZoom >= 5.2) ||
+                (showDivisionCityMarker && qZoom >= 6.8);
+
+              return (
+                <g key={`city_vp_${prov.id}`}>
+                  {showCapitalStar ? (
+                    <polygon
+                      points={buildStarPoints(markerX, markerY, 3.6 * s, 1.55 * s)}
+                      fill="#FACC15"
+                      stroke="#1C1404"
+                      strokeWidth={0.75 * s}
+                    />
+                  ) : showMajorCityMarker ? (
+                    <rect
+                      x={markerX - 1.65 * s}
+                      y={markerY - 1.65 * s}
+                      width={3.3 * s}
+                      height={3.3 * s}
+                      fill={prov.victoryPoints >= 10 ? '#FDE68A' : '#E2E8F0'}
+                      stroke="#0A131E"
+                      strokeWidth={0.65 * s}
+                    />
+                  ) : (
+                    <circle
+                      cx={markerX}
+                      cy={markerY}
+                      r={1.25 * s}
+                      fill="#CBD5E1"
+                      fillOpacity={0.86}
+                      stroke="#0A131E"
+                      strokeWidth={0.5 * s}
+                    />
+                  )}
+                  {showCityText && (
+                    <text
+                      x={markerX + (prov.isCapital ? 4.8 : showMajorCityMarker ? 3.1 : 2.3) * s}
+                      y={markerY + 1.5 * s}
+                      textAnchor="start"
+                      fill={
+                        prov.isCapital
+                          ? '#FDE68A'
+                          : showMajorCityMarker
+                            ? '#D5E0EC'
+                            : '#B7C7D8'
+                      }
+                      fillOpacity={prov.isCapital ? 0.96 : showMajorCityMarker ? 0.88 : 0.82}
+                      fontSize={(prov.isCapital ? 5.1 : showMajorCityMarker ? 4.3 : 3.6) * s}
+                      fontWeight={prov.isCapital ? 700 : 500}
+                      style={{
+                        paintOrder: 'stroke',
+                        stroke: '#071019',
+                        strokeWidth: (showDivisionCityMarker ? 1.15 : 1.4) * s,
+                      }}
+                    >
+                      {mainCity.name} ({prov.victoryPoints})
+                    </text>
+                  )}
+                </g>
+              );
+            });
+          })()}
         </g>
 
         {/* LAYER 4: Physical On-Map Army Counters (HoI4 NATO-style Division Chits) */}

@@ -142,15 +142,35 @@ export function findProvincePath(
   const target = state.provinces[targetProvId];
   if (!start || !target) return [];
 
+  // Precompute all traversable controller/owner slugs in O(wars + nations) once per BFS
+  const allowedSlugs = new Set<string>([ownerSlug]);
+  const warEnemySlugs = new Set<string>();
+  for (const w of state.wars) {
+    const p = getWarParticipants(w);
+    if (p.attackers.includes(ownerSlug)) {
+      for (const s of p.attackers) allowedSlugs.add(s);
+      for (const s of p.defenders) {
+        allowedSlugs.add(s);
+        warEnemySlugs.add(s);
+      }
+    } else if (p.defenders.includes(ownerSlug)) {
+      for (const s of p.defenders) allowedSlugs.add(s);
+      for (const s of p.attackers) {
+        allowedSlugs.add(s);
+        warEnemySlugs.add(s);
+      }
+    }
+  }
+  for (const [slug, nation] of Object.entries(state.nations)) {
+    if (nation.puppetOf === ownerSlug) allowedSlugs.add(slug);
+  }
+
   const canEnter = (prov: ProvinceTile): boolean => {
-    const ctrl = prov.controllerSlug;
-    const own = prov.ownerSlug;
-    if (ctrl === ownerSlug || own === ownerSlug) return true;
-    if (areNationsWarAllies(state, ownerSlug, ctrl)) return true;
-    if (areNationsAtWar(state, ownerSlug, ctrl) || areNationsAtWar(state, ownerSlug, own)) return true;
-    // Allow transit through own puppets
-    if (state.nations[ctrl]?.puppetOf === ownerSlug) return true;
-    return false;
+    return (
+      allowedSlugs.has(prov.controllerSlug) ||
+      prov.ownerSlug === ownerSlug ||
+      warEnemySlugs.has(prov.ownerSlug)
+    );
   };
 
   if (!canEnter(target)) return [];
@@ -158,22 +178,26 @@ export function findProvincePath(
   const visited = new Set<string>([startProvId]);
   const parent: Record<string, string> = {};
   const queue: string[] = [startProvId];
+  let qHead = 0;
 
-  while (queue.length > 0) {
-    const currId = queue.shift()!;
+  while (qHead < queue.length) {
+    const currId = queue[qHead++];
     if (currId === targetProvId) {
       const path: string[] = [];
       let cur: string | undefined = targetProvId;
       while (cur && cur !== startProvId) {
-        path.unshift(cur);
+        path.push(cur);
         cur = parent[cur];
       }
+      path.reverse();
       return path;
     }
 
     const curr = state.provinces[currId];
     if (!curr) continue;
-    for (const nextId of curr.neighbors) {
+    const neighbors = curr.neighbors;
+    for (let i = 0; i < neighbors.length; i++) {
+      const nextId = neighbors[i];
       if (visited.has(nextId)) continue;
       const nextProv = state.provinces[nextId];
       if (!nextProv || !canEnter(nextProv)) continue;
@@ -1113,10 +1137,33 @@ export function simulateDailyWarfareAndTroops(
 ): CampaignState {
   if (state.peaceConference) return state;
 
-  const provinces: Record<string, ProvinceTile> = {};
-  for (const [id, p] of Object.entries(state.provinces)) {
-    provinces[id] = { ...p };
+  // Ultra-fast peacetime short-circuit: zero allocations & preserves exact `state.provinces` identity!
+  if (
+    state.wars.length === 0 &&
+    (state.navalInvasions ?? []).length === 0 &&
+    (state.activeBattles ?? []).length === 0 &&
+    !state.armies.some((a) => a.path.length > 0 || a.inCombatWithProvinceId !== null || a.organization < 100)
+  ) {
+    return state;
   }
+
+  // Copy-on-Write provinces: only clones the dictionary and specific tile(s) when a province actually changes hands!
+  let provinces: Record<string, ProvinceTile> = state.provinces;
+  let provincesCloned = false;
+  const clonedProvIds = new Set<string>();
+  const getMutableProvince = (id: string): ProvinceTile => {
+    if (!provincesCloned) {
+      provinces = { ...state.provinces };
+      provincesCloned = true;
+      simView.provinces = provinces;
+    }
+    if (!clonedProvIds.has(id)) {
+      provinces[id] = { ...provinces[id] };
+      clonedProvIds.add(id);
+    }
+    return provinces[id];
+  };
+
   const nations: Record<string, NationRuntimeState> = {};
   for (const [slug, n] of Object.entries(state.nations)) {
     nations[slug] = { ...n };
@@ -1164,13 +1211,26 @@ export function simulateDailyWarfareAndTroops(
       }
     }
 
+    // Single pass over provinces for wartime capitals & controller-indexed buckets (avoids 50x full scans!)
+    const allProvsForAi = Object.values(provinces);
+    const capitalBySlug = new Map<string, ProvinceTile>();
+    const provsByController = new Map<string, ProvinceTile[]>();
+    for (const p of allProvsForAi) {
+      if (p.isCapital && p.ownerSlug === p.controllerSlug) {
+        capitalBySlug.set(p.ownerSlug, p);
+      }
+      if (warringSlugs.has(p.controllerSlug)) {
+        const list = provsByController.get(p.controllerSlug);
+        if (list) list.push(p);
+        else provsByController.set(p.controllerSlug, [p]);
+      }
+    }
+
     // Identify threatened capitals / core VPs for each warring CPU nation
     const threatenedCapitals = new Map<string, ProvinceTile>();
     for (const slug of warringSlugs) {
       if (slug === state.playerSlug) continue;
-      const cap = Object.values(provinces).find(
-        (p) => p.ownerSlug === slug && p.controllerSlug === slug && p.isCapital
-      );
+      const cap = capitalBySlug.get(slug);
       if (!cap) continue;
       const enemyNearCap = cap.neighbors.some((nid) => {
         const np = provinces[nid];
@@ -1261,9 +1321,12 @@ export function simulateDailyWarfareAndTroops(
       }
 
       // Priority C: Advance toward closest reachable enemy province (preferring unassigned flanks)
-      const enemyProvs = Object.values(provinces).filter((p) =>
-        areNationsAtWar(simView, army.ownerSlug, p.controllerSlug)
-      );
+      const enemyProvs: ProvinceTile[] = [];
+      for (const [ctrlSlug, ctrlList] of provsByController.entries()) {
+        if (areNationsAtWar(simView, army.ownerSlug, ctrlSlug)) {
+          for (const p of ctrlList) enemyProvs.push(p);
+        }
+      }
       if (enemyProvs.length > 0) {
         enemyProvs.sort((a, b) => {
           const da =
@@ -1473,7 +1536,7 @@ export function simulateDailyWarfareAndTroops(
       }
       armies = armies.filter((a) => a.divisions > 0);
 
-      targetProv.controllerSlug = inv.ownerSlug;
+      getMutableProvince(targetProv.id).controllerSlug = inv.ownerSlug;
       armies.push({
         id: `army_amph_${inv.id}`,
         ownerSlug: inv.ownerSlug,
@@ -1737,7 +1800,7 @@ export function simulateDailyWarfareAndTroops(
         army.inCombatWithProvinceId = null;
 
         if (nextProv.controllerSlug !== army.ownerSlug) {
-          nextProv.controllerSlug = army.ownerSlug;
+          getMutableProvince(nextProv.id).controllerSlug = army.ownerSlug;
           if (war) {
             const c = ensureContribution(war, army.ownerSlug);
             c.provincesConquered += 1;
@@ -1813,7 +1876,7 @@ export function simulateDailyWarfareAndTroops(
       // PASSING OVER AN ENEMY PROVINCE CONQUERS IT IMMEDIATELY!
       if (isEnemyProvince && nextProv.controllerSlug !== army.ownerSlug) {
         const previousController = nextProv.controllerSlug;
-        nextProv.controllerSlug = army.ownerSlug;
+        getMutableProvince(nextProv.id).controllerSlug = army.ownerSlug;
 
         const tileWar = wars.find((w) => {
           const p = getWarParticipants(w);
@@ -1850,7 +1913,7 @@ export function simulateDailyWarfareAndTroops(
         }
       } else if (nextProv.ownerSlug === army.ownerSlug && nextProv.controllerSlug !== army.ownerSlug) {
         // Liberate own tile
-        nextProv.controllerSlug = army.ownerSlug;
+        getMutableProvince(nextProv.id).controllerSlug = army.ownerSlug;
       }
     }
   }
@@ -1948,8 +2011,12 @@ export function simulateDailyWarfareAndTroops(
         const topWinner = winnerSlugs[0];
         for (const p of Object.values(provinces)) {
           if (loserSlugs.includes(p.ownerSlug)) {
-            p.ownerSlug = topWinner;
-            p.controllerSlug = topWinner;
+            const mp = getMutableProvince(p.id);
+            mp.ownerSlug = topWinner;
+            mp.controllerSlug = topWinner;
+          } else if (p.ownerSlug === topWinner) {
+            // Ensure winner tiles are cloned before rebalanceNationProvinceValues updates territoryValuePct
+            getMutableProvince(p.id);
           }
         }
         for (const l of loserSlugs) {
@@ -1961,7 +2028,7 @@ export function simulateDailyWarfareAndTroops(
             civilianFactories: nations[topWinner].civilianFactories + 3,
           });
         }
-        rebalanceNationProvinceValues(provinces);
+        rebalanceNationProvinceValues(provinces, topWinner);
       }
     } else {
       remainingWars.push(war);
