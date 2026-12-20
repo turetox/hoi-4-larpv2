@@ -1695,6 +1695,7 @@ const EXTRA_CITIES_BY_REGION_NAME: Record<string, string[]> = {
   Scozia: ['Edimburgo', 'Glasgow', 'Aberdeen', 'Dundee', 'Inverness', 'Stirling'],
   Galles: ['Cardiff', 'Swansea', 'Newport', 'Wrexham', 'Bangor'],
   'Irlanda del Nord': ['Belfast', 'Derry', 'Lisburn', 'Newry', 'Armagh'],
+  Groenlandia: ['Nuuk', 'Sisimiut', 'Ilulissat', 'Qaqortoq', 'Aasiaat', 'Maniitsoq', 'Tasiilaq', 'Narsaq', 'Paamiut', 'Uummannaq', 'Qaanaaq', 'Kangerlussuaq'],
 };
 
 const EXTRA_NATION_CITIES_BY_SLUG: Record<string, string[]> = {
@@ -1827,7 +1828,7 @@ export function distributeRegionCitiesAcrossSubTiles(params: {
     }
   }
 
-  // Realistic geographic urban sub-center names if a small state has fewer listed cities than sub-tiles
+  // Realistic geographic urban sub-center names when a region has more sub-tiles than curated city entries
   const baseRoot = regionName.replace(/^Oblast’\s+di\s+|^Territorio\s+di\s+|^Voivodato\s+di\s+|^Regione\s+(del|della|dell’)\s+/i, '').trim() || regionName;
   const subDistrictFallbacks = [
     `Borgo ${baseRoot}`,
@@ -1835,6 +1836,19 @@ export function distributeRegionCitiesAcrossSubTiles(params: {
     `Piana di ${baseRoot}`,
     `Val ${baseRoot}`,
     `Porto ${baseRoot}`,
+    `Passo di ${baseRoot}`,
+    `Altopiano di ${baseRoot}`,
+    `Colle di ${baseRoot}`,
+    `Riva di ${baseRoot}`,
+    `Forte ${baseRoot}`,
+    `Rocca di ${baseRoot}`,
+    `Campo di ${baseRoot}`,
+    `Bosco di ${baseRoot}`,
+    `Ponte di ${baseRoot}`,
+    `Costa di ${baseRoot}`,
+    `Alta ${baseRoot}`,
+    `Bassa ${baseRoot}`,
+    `Marca di ${baseRoot}`,
   ];
 
   // Separate capital city (if any) from non-capital cities so capital ALWAYS goes to capitalSubIdx
@@ -1852,17 +1866,26 @@ export function distributeRegionCitiesAcrossSubTiles(params: {
   // First pass: guarantee EVERY single division/sub-tile gets at least 1 real city
   let cursor = 0;
   let fbIdx = 0;
+  const maxFbAttempts = subCount + subDistrictFallbacks.length + 32;
   for (let s = 0; s < subCount; s++) {
     if (buckets[s].length > 0) continue;
     if (cursor < nonCapCities.length) {
       buckets[s].push({ ...nonCapCities[cursor] });
       cursor++;
     } else {
-      let fbName = subDistrictFallbacks[fbIdx % subDistrictFallbacks.length];
+      let fbName =
+        fbIdx < subDistrictFallbacks.length
+          ? subDistrictFallbacks[fbIdx]
+          : `Distretto ${baseRoot} ${fbIdx - subDistrictFallbacks.length + 2}`;
       fbIdx++;
-      while ((existingNames.has(fbName.toLowerCase()) || isCityUsed(fbName)) && fbIdx < 16) {
-        fbName = `${baseRoot} ${fbIdx + 1}`;
+      let guard = 0;
+      while ((existingNames.has(fbName.toLowerCase()) || isCityUsed(fbName)) && guard < maxFbAttempts) {
+        fbName =
+          fbIdx < subDistrictFallbacks.length
+            ? subDistrictFallbacks[fbIdx]
+            : `${baseRoot} ${fbIdx - subDistrictFallbacks.length + 2}`;
         fbIdx++;
+        guard++;
       }
       existingNames.add(fbName.toLowerCase());
       markCityUsed(fbName);

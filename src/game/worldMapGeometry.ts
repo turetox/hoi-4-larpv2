@@ -1065,6 +1065,7 @@ const CURATED_SEEDS_BY_SLUG: Record<string, CuratedProvinceSeed[]> = {
   danimarca: [
     { name: 'Selandia (Copenaghen)', lon: 11.9, lat: 55.6, terrain: 'urbano', vp: 8, isCapital: true },
     { name: 'Jutland (Aarhus)', lon: 9.4, lat: 56.2, terrain: 'pianura', vp: 6 },
+    { name: 'Groenlandia (Nuuk)', lon: -42.5, lat: 71.5, terrain: 'montagna', vp: 3 },
   ],
   'papua-nuova-guinea': [
     { name: 'Port Moresby & Altipiani', lon: 145.0, lat: -6.8, terrain: 'giungla', vp: 7, isCapital: true },
@@ -2275,6 +2276,123 @@ function subdivideRegionClusterIntoSubTiles(
   return finalSubTiles.length >= 2 ? finalSubTiles : [clusterRings];
 }
 
+/**
+ * Adaptive recursive Stage-2 HOI4 Sub-Tiling:
+ * Ensures large countries (Russia, Canada, USA, China, Brazil, Australia, Greenland,
+ * Sahara/French Africa, Kazakhstan, Argentina, India, etc.) never retain huge slab tiles.
+ * - First applies the baseline organic split (`desiredSubTiles`).
+ * - Then recursively subdivides any sub-tile whose normalized visual area still exceeds
+ *   an adaptive latitude-aware ceiling (~56 sq-px in temperate/equatorial latitudes, gently
+ *   relaxed above 56° latitude to avoid wasting hundreds of tiles on empty Arctic ice).
+ * - Because `organicizeSharedInteriorEdges` only bends newly created internal edges, every
+ *   recursive split preserves 0.00px seams against all outer sibling tiles and coastlines!
+ */
+function subdivideRegionClusterAdaptive(
+  clusterRings: Ring2D[],
+  initialSubCount: number,
+  seedKey: string,
+  linearScale: number,
+  areaScale: number,
+  touchTol: number,
+  theater: TheaterId,
+  customBounds?: TheaterGeoBounds
+): Ring2D[][] {
+  const safeAreaScale = Math.max(0.5, areaScale);
+  const BASE_MAX_TILE_NORM_AREA = 56;
+  const MAX_RECURSION_DEPTH = 5;
+
+  const computeClusterMetrics = (rings: Ring2D[]): { normArea: number; absLat: number } => {
+    let totalArea = 0;
+    let wCx = 0;
+    let wCy = 0;
+    for (const r of rings) {
+      const m = computeRingMetrics(r);
+      totalArea += m.area;
+      wCx += m.cx * m.area;
+      wCy += m.cy * m.area;
+    }
+    if (totalArea <= 0) return { normArea: 0, absLat: 0 };
+    const cx = wCx / totalArea;
+    const cy = wCy / totalArea;
+    const [, lat] = unprojectMapXYToLonLat(cx, cy, theater, customBounds);
+    return { normArea: totalArea / safeAreaScale, absLat: Math.abs(lat) };
+  };
+
+  const maxAreaForLat = (absLat: number): number => {
+    if (absLat <= 56) return BASE_MAX_TILE_NORM_AREA;
+    const relief = 1 + Math.min(1.65, ((absLat - 56) / 14) * 0.95);
+    return BASE_MAX_TILE_NORM_AREA * relief;
+  };
+
+  const rootMetrics = computeClusterMetrics(clusterRings);
+  const rootLimit = maxAreaForLat(rootMetrics.absLat);
+  const effectiveInitial =
+    initialSubCount > 1
+      ? initialSubCount
+      : rootMetrics.normArea > rootLimit
+        ? rootMetrics.normArea > rootLimit * 3.4
+          ? 4
+          : rootMetrics.normArea > rootLimit * 1.9
+            ? 3
+            : 2
+        : 1;
+
+  if (effectiveInitial <= 1) return [clusterRings];
+
+  const firstPass = subdivideRegionClusterIntoSubTiles(
+    clusterRings,
+    effectiveInitial,
+    seedKey,
+    linearScale,
+    areaScale,
+    touchTol
+  );
+
+  const output: Ring2D[][] = [];
+  const stack: { rings: Ring2D[]; depth: number; key: string }[] = firstPass.map((rings, idx) => ({
+    rings,
+    depth: 1,
+    key: `${seedKey}:r${idx}`,
+  }));
+
+  while (stack.length > 0) {
+    const item = stack.shift()!;
+    const { normArea, absLat } = computeClusterMetrics(item.rings);
+    const localLimit = maxAreaForLat(absLat);
+
+    if (item.depth >= MAX_RECURSION_DEPTH || normArea <= localLimit) {
+      output.push(item.rings);
+      continue;
+    }
+
+    const ratio = normArea / localLimit;
+    const nextSplitCount = ratio >= 4.2 ? 4 : ratio >= 2.2 ? 3 : 2;
+    const children = subdivideRegionClusterIntoSubTiles(
+      item.rings,
+      nextSplitCount,
+      `${item.key}:d${item.depth}`,
+      linearScale,
+      areaScale,
+      touchTol
+    );
+
+    if (children.length < 2) {
+      output.push(item.rings);
+      continue;
+    }
+
+    for (let c = 0; c < children.length; c++) {
+      stack.push({
+        rings: children[c],
+        depth: item.depth + 1,
+        key: `${item.key}_${c}`,
+      });
+    }
+  }
+
+  return output.length > 0 ? output : [clusterRings];
+}
+
 export interface EraWorldMapData {
   provinces: Record<string, ProvinceTile>;
   nationOutlinePaths: Record<string, string>; // era sovereign slug -> merged crisp exterior SVG path
@@ -2397,10 +2515,10 @@ export function rebalanceNationProvinceValues(
       continue;
     }
 
-    // Mega-empires (n > 85, e.g. Impero Romano / Mongolo / Russia / Canada): distribute in exact 0.25% quarters
-    // (binary-exact in IEEE-754 so floating-point sum ALWAYS === 100 with zero 1e-13 drift!)
+    // Mega-empires (n > 85, e.g. Impero Romano / Mongolo / Russia / Canada): distribute in binary-exact fractions
+    // (powers of 2 in IEEE-754 so floating-point sum ALWAYS === 100 with zero 1e-13 drift!)
     if (n > 85) {
-      const unitScale = n > 650 ? 16 : n > 300 ? 8 : 4; // binary-exact quarters/eighths/sixteenths
+      const unitScale = n > 2400 ? 64 : n > 1200 ? 32 : n > 650 ? 16 : n > 300 ? 8 : 4;
       const totalUnits = 100 * unitScale;
       const capUnits = Math.min(14 * unitScale, Math.max(5 * unitScale, Math.round(totalUnits / n + 6 * unitScale)));
       const rest = ordered.slice(1);
@@ -2867,7 +2985,7 @@ export function getEraWorldMapData(
             : `reg_${slug}_${slugifyRegionKey(regionName) || `${i}_isl${cIdx}`}`;
           recordRegionRings(regionId, clusterRings);
 
-          // Stage-2: Subdivide each Chinese real province into 2-5 organic internal divisions!
+          // Stage-2: Adaptively subdivide each Chinese real province into finer organic internal divisions!
           const desiredSubTiles =
             !isPrimary && clusterNormArea < 8
               ? 1
@@ -2880,17 +2998,16 @@ export function getEraWorldMapData(
                     : clusterNormArea >= 0.7
                       ? 2
                       : 1;
-          const subTileRingSets =
-            desiredSubTiles > 1
-              ? subdivideRegionClusterIntoSubTiles(
-                  clusterRings,
-                  desiredSubTiles,
-                  `${slug}:${regionId}:${cIdx}`,
-                  linearScale,
-                  areaScale,
-                  LAND_TOUCH_TOL
-                )
-              : [clusterRings];
+          const subTileRingSets = subdivideRegionClusterAdaptive(
+            clusterRings,
+            desiredSubTiles,
+            `${slug}:${regionId}:${cIdx}`,
+            linearScale,
+            areaScale,
+            LAND_TOUCH_TOL,
+            theater,
+            customBounds
+          );
 
           // Pick sub-tile closest to seed point for the capital
           let capitalSubIdx = -1;
@@ -3284,17 +3401,18 @@ export function getEraWorldMapData(
           }
         }
 
-        const subTileRingSets =
-          desiredSubTiles > 1
-            ? subdivideRegionClusterIntoSubTiles(
-                clusterRings,
-                desiredSubTiles,
-                `${slug}:${regionId}:${i}:${cIdx}`,
-                linearScale,
-                areaScale,
-                LAND_TOUCH_TOL
-              )
-            : [clusterRings];
+        const subTileRingSets = !isMicrostateFallback
+          ? subdivideRegionClusterAdaptive(
+              clusterRings,
+              desiredSubTiles,
+              `${slug}:${regionId}:${i}:${cIdx}`,
+              linearScale,
+              areaScale,
+              LAND_TOUCH_TOL,
+              theater,
+              customBounds
+            )
+          : [clusterRings];
 
         // If this cluster holds the capital, assign `isCapital: true` strictly to the single sub-tile closest to the capital seed!
         let capitalSubIdx = -1;
@@ -3471,36 +3589,72 @@ export function getEraWorldMapData(
 
   const LAND_BORDER_THRESHOLD = 4.2 * linearScale; // scaled to keep exact ~1.2° geographic border tolerance
   const LAND_BORDER_SQ = LAND_BORDER_THRESHOLD * LAND_BORDER_THRESHOLD;
+  const COAST_TOL = 5.4 * linearScale;
+  const COAST_TOL_SQ = COAST_TOL * COAST_TOL;
 
+  // Spatial hash grid for O(N) neighbor & coastal candidate lookup instead of O(N^2) scans
+  const GRID_CELL = Math.max(12, 16 * linearScale);
+  const spatialGrid = new Map<string, number[]>();
+  for (let i = 0; i < provSpatial.length; i++) {
+    const sp = provSpatial[i];
+    const gx0 = Math.floor((sp.minX - COAST_TOL) / GRID_CELL);
+    const gx1 = Math.floor((sp.maxX + COAST_TOL) / GRID_CELL);
+    const gy0 = Math.floor((sp.minY - COAST_TOL) / GRID_CELL);
+    const gy1 = Math.floor((sp.maxY + COAST_TOL) / GRID_CELL);
+    for (let gx = gx0; gx <= gx1; gx++) {
+      for (let gy = gy0; gy <= gy1; gy++) {
+        const key = `${gx},${gy}`;
+        const bucket = spatialGrid.get(key);
+        if (bucket) bucket.push(i);
+        else spatialGrid.set(key, [i]);
+      }
+    }
+  }
+
+  const seenPairStamp = new Int32Array(provSpatial.length);
   for (let i = 0; i < provSpatial.length; i++) {
     const a = provSpatial[i];
-    for (let j = i + 1; j < provSpatial.length; j++) {
-      const b = provSpatial[j];
-      // Fast AABB rejection
-      if (
-        a.maxX + LAND_BORDER_THRESHOLD < b.minX ||
-        b.maxX + LAND_BORDER_THRESHOLD < a.minX ||
-        a.maxY + LAND_BORDER_THRESHOLD < b.minY ||
-        b.maxY + LAND_BORDER_THRESHOLD < a.minY
-      ) {
-        continue;
-      }
+    const stamp = i + 1;
+    const gx0 = Math.floor((a.minX - LAND_BORDER_THRESHOLD) / GRID_CELL);
+    const gx1 = Math.floor((a.maxX + LAND_BORDER_THRESHOLD) / GRID_CELL);
+    const gy0 = Math.floor((a.minY - LAND_BORDER_THRESHOLD) / GRID_CELL);
+    const gy1 = Math.floor((a.maxY + LAND_BORDER_THRESHOLD) / GRID_CELL);
+    for (let gx = gx0; gx <= gx1; gx++) {
+      for (let gy = gy0; gy <= gy1; gy++) {
+        const bucket = spatialGrid.get(`${gx},${gy}`);
+        if (!bucket) continue;
+        for (let bIdx = 0; bIdx < bucket.length; bIdx++) {
+          const j = bucket[bIdx];
+          if (j <= i || seenPairStamp[j] === stamp) continue;
+          seenPairStamp[j] = stamp;
+          const b = provSpatial[j];
+          // Fast AABB rejection
+          if (
+            a.maxX + LAND_BORDER_THRESHOLD < b.minX ||
+            b.maxX + LAND_BORDER_THRESHOLD < a.minX ||
+            a.maxY + LAND_BORDER_THRESHOLD < b.minY ||
+            b.maxY + LAND_BORDER_THRESHOLD < a.minY
+          ) {
+            continue;
+          }
 
-      let touching = false;
-      for (let p = 0; p < a.pts.length && !touching; p++) {
-        const ax = a.pts[p][0];
-        const ay = a.pts[p][1];
-        for (let q = 0; q < b.pts.length; q++) {
-          const dx = ax - b.pts[q][0];
-          const dy = ay - b.pts[q][1];
-          if (dx * dx + dy * dy <= LAND_BORDER_SQ) {
-            touching = true;
-            break;
+          let touching = false;
+          for (let p = 0; p < a.pts.length && !touching; p++) {
+            const ax = a.pts[p][0];
+            const ay = a.pts[p][1];
+            for (let q = 0; q < b.pts.length; q++) {
+              const dx = ax - b.pts[q][0];
+              const dy = ay - b.pts[q][1];
+              if (dx * dx + dy * dy <= LAND_BORDER_SQ) {
+                touching = true;
+                break;
+              }
+            }
+          }
+          if (touching) {
+            addLink(a.id, b.id);
           }
         }
-      }
-      if (touching) {
-        addLink(a.id, b.id);
       }
     }
   }
@@ -3676,11 +3830,11 @@ export function getEraWorldMapData(
   }
 
   // Check geometric boundary exposure: boundary points not touching any other province face sea/coast
-  const COAST_TOL = 5.4 * linearScale;
-  const COAST_TOL_SQ = COAST_TOL * COAST_TOL;
   const spatialById = new Map(provSpatial.map((s) => [s.id, s]));
+  const coastStamp = new Int32Array(provSpatial.length);
 
-  for (const sp of provSpatial) {
+  for (let i = 0; i < provSpatial.length; i++) {
+    const sp = provSpatial[i];
     const tile = provinces[sp.id];
     if (!tile) continue;
     if (STRICTLY_LANDLOCKED_SLUGS.has(tile.ownerSlug)) {
@@ -3692,17 +3846,35 @@ export function getEraWorldMapData(
       continue;
     }
 
-    // Gather spatial data of all land neighbors (including slightly wider AABB neighbors)
-    const nearbySp = provSpatial.filter(
-      (other) =>
-        other.id !== sp.id &&
-        !(
-          sp.maxX + COAST_TOL < other.minX ||
-          other.maxX + COAST_TOL < sp.minX ||
-          sp.maxY + COAST_TOL < other.minY ||
-          other.maxY + COAST_TOL < sp.minY
-        )
-    );
+    // Gather spatial data of all nearby provinces via spatial hash grid
+    const stamp = i + 1;
+    const nearbySp: typeof provSpatial = [];
+    const gx0 = Math.floor((sp.minX - COAST_TOL) / GRID_CELL);
+    const gx1 = Math.floor((sp.maxX + COAST_TOL) / GRID_CELL);
+    const gy0 = Math.floor((sp.minY - COAST_TOL) / GRID_CELL);
+    const gy1 = Math.floor((sp.maxY + COAST_TOL) / GRID_CELL);
+    for (let gx = gx0; gx <= gx1; gx++) {
+      for (let gy = gy0; gy <= gy1; gy++) {
+        const bucket = spatialGrid.get(`${gx},${gy}`);
+        if (!bucket) continue;
+        for (let bIdx = 0; bIdx < bucket.length; bIdx++) {
+          const j = bucket[bIdx];
+          if (j === i || coastStamp[j] === stamp) continue;
+          coastStamp[j] = stamp;
+          const other = provSpatial[j];
+          if (
+            !(
+              sp.maxX + COAST_TOL < other.minX ||
+              other.maxX + COAST_TOL < sp.minX ||
+              sp.maxY + COAST_TOL < other.minY ||
+              other.maxY + COAST_TOL < sp.minY
+            )
+          ) {
+            nearbySp.push(other);
+          }
+        }
+      }
+    }
 
     if (nearbySp.length === 0) {
       tile.isCoastal = true;

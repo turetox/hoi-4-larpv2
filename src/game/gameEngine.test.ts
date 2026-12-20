@@ -2356,6 +2356,44 @@ test('partial-region territorial claims seed historically, expand via Focus Tree
   }
 });
 
+test('large countries are deeply subdivided into finer organic tiles with no giant slabs', () => {
+  const mod = createNewCampaign(ALL_STATES, 'modern', 'italia', 'world', 'normale');
+  const ww2 = createNewCampaign(ALL_STATES, 'ww2', 'italia', 'world', 'normale');
+
+  const countBySlug = (camp: typeof mod, slug: string) =>
+    Object.values(camp.provinces).filter((p) => p.ownerSlug === slug).length;
+
+  assert.ok(countBySlug(mod, 'russia') >= 650, `Modern Russia should be finely subdivided (got ${countBySlug(mod, 'russia')})`);
+  assert.ok(countBySlug(ww2, 'russia') >= 800, `WW2 USSR should be finely subdivided (got ${countBySlug(ww2, 'russia')})`);
+  assert.ok(countBySlug(mod, 'canada') >= 400, `Canada should be finely subdivided (got ${countBySlug(mod, 'canada')})`);
+  assert.ok(countBySlug(mod, 'stati-uniti') >= 320, `USA should be finely subdivided (got ${countBySlug(mod, 'stati-uniti')})`);
+  assert.ok(countBySlug(mod, 'cina') >= 280, `China should be finely subdivided (got ${countBySlug(mod, 'cina')})`);
+  assert.ok(countBySlug(mod, 'brasile') >= 200, `Brazil should be finely subdivided (got ${countBySlug(mod, 'brasile')})`);
+  assert.ok(countBySlug(mod, 'australia') >= 200, `Australia should be finely subdivided (got ${countBySlug(mod, 'australia')})`);
+  assert.ok(countBySlug(ww2, 'africa-francese') >= 280, `WW2 French Africa should be finely subdivided (got ${countBySlug(ww2, 'africa-francese')})`);
+  assert.ok(countBySlug(mod, 'kazakistan') >= 95, `Kazakhstan should be finely subdivided (got ${countBySlug(mod, 'kazakistan')})`);
+  assert.ok(countBySlug(mod, 'india') >= 85, `India should be finely subdivided (got ${countBySlug(mod, 'india')})`);
+
+  // Greenland tiles under Denmark should carry authentic Greenlandic naming
+  const dkProvs = Object.values(mod.provinces).filter((p) => p.ownerSlug === 'danimarca');
+  assert.ok(dkProvs.length >= 90, `Denmark + Greenland should be finely subdivided (got ${dkProvs.length})`);
+  assert.ok(
+    dkProvs.some((p) => p.regionName.includes('Groenlandia') || p.name.includes('Nuuk')),
+    'Greenland sub-tiles must carry Greenlandic region/city naming'
+  );
+
+  // Verify every nation's territoryValuePct still sums to exact 100% even with 1000+ tiles
+  for (const camp of [mod, ww2]) {
+    const sums: Record<string, number> = {};
+    for (const p of Object.values(camp.provinces)) {
+      sums[p.ownerSlug] = (sums[p.ownerSlug] ?? 0) + p.territoryValuePct;
+    }
+    for (const [slug, total] of Object.entries(sums)) {
+      assert.equal(total, 100, `Nation ${slug} territoryValuePct must sum to exact 100 (got ${total})`);
+    }
+  }
+});
+
 
 
 
