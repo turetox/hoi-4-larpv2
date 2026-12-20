@@ -196,7 +196,7 @@ export function GameTitleScreen({
       {/* Matching Atlantic Battleship Key Art Backdrop */}
       <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
         <img
-          src="/assets/aistudio/Corazzata_nell_Atlantico_in_tempesta_0f0abe06.png"
+          src="./assets/aistudio/Corazzata_nell_Atlantico_in_tempesta_0f0abe06.png"
           alt=""
           aria-hidden="true"
           referrerPolicy="no-referrer"

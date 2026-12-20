@@ -1,13 +1,15 @@
 import { useState } from 'react';
-import { Check, Lock, Plus, Sparkles, X } from 'lucide-react';
+import { Check, Crown, Flag, Lock, Plus, Shield, Sparkles, Swords, X } from 'lucide-react';
 import { IDEOLOGY_FAMILY_LABELS, IdeologyFamily } from '../../data/types';
 import { CONSCRIPTION_LAWS } from '../../game/focusAndTech';
 import {
   CampaignState,
   ConscriptionLawId,
   IDEOLOGY_COLORS,
+  OverlordPuppetActionType,
   PoliticalActionType,
   PP_COSTS,
+  PuppetSubjectActionType,
 } from '../../game/gameTypes';
 import {
   ADOPT_SUB_IDEOLOGY_PP_COST,
@@ -17,6 +19,17 @@ import {
   DIVISION_MANPOWER_COST,
   formatManpower,
 } from '../../game/gameEngine';
+import {
+  ANNEX_PUPPET_AUTONOMY_THRESHOLD,
+  canOverlordAnnexPuppet,
+  canPuppetRequestPeacefulIndependence,
+  computeDailyAutonomyDrift,
+  getAutonomyTierSpec,
+  getEffectiveAutonomyScore,
+  getOwnedPuppets,
+  INDEPENDENCE_AUTONOMY_THRESHOLD,
+  TRIBUTE_LEVEL_LABELS,
+} from '../../game/puppetSystem';
 import {
   getSubIdeologiesByMacroGroup,
   getSubIdeologySpec,
@@ -33,6 +46,9 @@ interface PoliticsManpowerPanelProps {
   onAdoptSubIdeology: (subIdeologyId: SubIdeologyId) => void;
   onChangeConscriptionLaw: (lawId: ConscriptionLawId) => void;
   onRecruitDivision: () => void;
+  onPuppetSubjectAction?: (action: PuppetSubjectActionType) => void;
+  onOverlordPuppetAction?: (puppetSlug: string, action: OverlordPuppetActionType) => void;
+  onOpenFocusTree?: () => void;
   onClose: () => void;
 }
 
@@ -42,6 +58,9 @@ export function PoliticsManpowerPanel({
   onAdoptSubIdeology,
   onChangeConscriptionLaw,
   onRecruitDivision,
+  onPuppetSubjectAction,
+  onOverlordPuppetAction,
+  onOpenFocusTree,
   onClose,
 }: PoliticsManpowerPanelProps) {
   const player = campaign.nations[campaign.playerSlug];
@@ -59,6 +78,15 @@ export function PoliticsManpowerPanel({
     player.politicalPower >= PP_COSTS.recruitDivision;
   const visibleSubIdeologies = getSubIdeologiesByMacroGroup(activeMacroTab);
   const activeMacroMeta = MACRO_GROUP_META[activeMacroTab];
+  const ownedPuppets = getOwnedPuppets(campaign.nations, player.slug);
+  const playerAutonomy = getEffectiveAutonomyScore(player);
+  const playerAutonomyTier = getAutonomyTierSpec(playerAutonomy);
+  const playerAutonomyDrift = computeDailyAutonomyDrift(player);
+  const overlordName =
+    (player.puppetOf && campaign.nations[player.puppetOf]?.name) ||
+    player.puppetOverlordName ||
+    player.puppetOf ||
+    '';
 
   return (
     <section
@@ -90,8 +118,343 @@ export function PoliticsManpowerPanel({
 
       {/* Main Scrollable Two-Column Executive Grid */}
       <div className="grid flex-1 grid-cols-1 gap-5 overflow-y-auto p-4 lg:grid-cols-2">
-        {/* LEFT COLUMN: Active Doctrine + 42 Sub-Ideologies + Political Consensus */}
+        {/* LEFT COLUMN: Puppet Freedom / Owned Puppets + Active Doctrine + 42 Sub-Ideologies + Political Consensus */}
         <div className="flex flex-col gap-4">
+          {/* PUPPET PLAYER: Freedom & Autonomy Political Panel */}
+          {player.puppetOf && onPuppetSubjectAction && (
+            <div
+              data-testid="puppet-freedom-panel"
+              className="border border-[#38BDF8]/65 bg-[#0F1E2E] p-4"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[#213A52] pb-2.5">
+                <div>
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#7DD3FC]">
+                    <Flag className="h-3.5 w-3.5" />
+                    <span>Stato Fantoccio · Percorso verso la Libertà</span>
+                  </div>
+                  <h3 className="mt-1 font-serif text-lg font-semibold text-[#F6F3EC]">
+                    Soggetto a {overlordName} · {playerAutonomyTier.label}
+                  </h3>
+                  <p className="mt-0.5 text-[11px] text-[#9EB8CE]">
+                    {playerAutonomyTier.description}
+                  </p>
+                </div>
+                {onOpenFocusTree && (
+                  <button
+                    type="button"
+                    data-testid="open-freedom-focus-btn"
+                    onClick={onOpenFocusTree}
+                    className="min-h-[32px] shrink-0 cursor-pointer border border-[#38BDF8] bg-[#13324C] px-2.5 text-[11px] font-semibold text-[#E0F2FE] hover:bg-[#1B4568]"
+                  >
+                    Albero Focus Libertà
+                  </button>
+                )}
+              </div>
+
+              {/* Autonomy Progress Meter */}
+              <div className="mt-3">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-[#B3C7DA]">
+                    Livello Autonomia · Tributo:{' '}
+                    <strong className="text-[#E2EDF8]">
+                      {player.refusingTribute
+                        ? 'Rifiutato (+0.25/g)'
+                        : TRIBUTE_LEVEL_LABELS[player.tributeLevel ?? 'normale']}
+                    </strong>
+                  </span>
+                  <span className="font-mono font-semibold text-[#7DD3FC] tabular-nums">
+                    {playerAutonomy}/100
+                    {playerAutonomyDrift !== 0 && (
+                      <span className="ml-1 text-[10px] text-[#6EE7B7]">
+                        ({playerAutonomyDrift > 0 ? '+' : ''}
+                        {playerAutonomyDrift.toFixed(2)}/g)
+                      </span>
+                    )}
+                  </span>
+                </div>
+                <div className="mt-1.5 h-2.5 w-full overflow-hidden border border-[#24405A] bg-[#09121C]">
+                  <div
+                    className="h-full transition-all"
+                    style={{
+                      width: `${playerAutonomy}%`,
+                      backgroundColor: playerAutonomyTier.color,
+                    }}
+                  />
+                </div>
+                <div className="mt-1 flex justify-between font-mono text-[10px] text-[#7D97B0] tabular-nums">
+                  <span>0 (Annessione ≤{ANNEX_PUPPET_AUTONOMY_THRESHOLD})</span>
+                  <span>50 Fantoccio</span>
+                  <span>{INDEPENDENCE_AUTONOMY_THRESHOLD}+ Indipendenza</span>
+                </div>
+              </div>
+
+              {/* 5 Puppet Political Decisions */}
+              <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <button
+                  type="button"
+                  data-testid="puppet-action-claim-autonomy"
+                  disabled={player.politicalPower < PP_COSTS.puppetClaimAutonomy}
+                  onClick={() => onPuppetSubjectAction('claim_autonomy')}
+                  className={`border p-2.5 text-left text-xs transition-colors ${
+                    player.politicalPower >= PP_COSTS.puppetClaimAutonomy
+                      ? 'cursor-pointer border-[#315575] bg-[#13283C] hover:border-[#7DD3FC]'
+                      : 'cursor-not-allowed border-[#1F3144] bg-[#0D1925] opacity-60'
+                  }`}
+                >
+                  <span className="block font-semibold text-[#F6F3EC]">Rivendica Autonomia</span>
+                  <span className="mt-0.5 block text-[11px] text-[#9BB4CA]">
+                    +16 Autonomia · +4% Stabilità
+                  </span>
+                  <span className="mt-1 block font-mono text-[11px] text-[#E5C068]">
+                    {PP_COSTS.puppetClaimAutonomy} PP
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="puppet-action-refuse-tribute"
+                  disabled={
+                    Boolean(player.refusingTribute) ||
+                    player.politicalPower < PP_COSTS.puppetRefuseTribute
+                  }
+                  onClick={() => onPuppetSubjectAction('refuse_tribute')}
+                  className={`border p-2.5 text-left text-xs transition-colors ${
+                    !player.refusingTribute &&
+                    player.politicalPower >= PP_COSTS.puppetRefuseTribute
+                      ? 'cursor-pointer border-[#315575] bg-[#13283C] hover:border-[#F5D57A]'
+                      : 'cursor-not-allowed border-[#1F3144] bg-[#0D1925] opacity-60'
+                  }`}
+                >
+                  <span className="block font-semibold text-[#F6F3EC]">
+                    {player.refusingTribute ? 'Tributi già sospesi' : 'Sospendi Tributi Coloniali'}
+                  </span>
+                  <span className="mt-0.5 block text-[11px] text-[#9BB4CA]">
+                    +12 Autonomia · +1 Fab. Civile · +0.25/g
+                  </span>
+                  <span className="mt-1 block font-mono text-[11px] text-[#E5C068]">
+                    {PP_COSTS.puppetRefuseTribute} PP
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="puppet-action-raise-militia"
+                  disabled={player.politicalPower < PP_COSTS.puppetRaiseMilitia}
+                  onClick={() => onPuppetSubjectAction('raise_liberation_militia')}
+                  className={`border p-2.5 text-left text-xs transition-colors ${
+                    player.politicalPower >= PP_COSTS.puppetRaiseMilitia
+                      ? 'cursor-pointer border-[#315575] bg-[#13283C] hover:border-[#7DD3FC]'
+                      : 'cursor-not-allowed border-[#1F3144] bg-[#0D1925] opacity-60'
+                  }`}
+                >
+                  <span className="block font-semibold text-[#F6F3EC]">
+                    Milizie Patriottiche Clandestine
+                  </span>
+                  <span className="mt-0.5 block text-[11px] text-[#9BB4CA]">
+                    +2 Divisioni nella capitale · +10 Autonomia
+                  </span>
+                  <span className="mt-1 block font-mono text-[11px] text-[#E5C068]">
+                    {PP_COSTS.puppetRaiseMilitia} PP
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="puppet-action-request-independence"
+                  disabled={
+                    !canPuppetRequestPeacefulIndependence(player) ||
+                    player.politicalPower < PP_COSTS.puppetRequestIndependence
+                  }
+                  onClick={() => onPuppetSubjectAction('request_independence')}
+                  className={`border p-2.5 text-left text-xs transition-colors ${
+                    canPuppetRequestPeacefulIndependence(player) &&
+                    player.politicalPower >= PP_COSTS.puppetRequestIndependence
+                      ? 'cursor-pointer border-[#34D399] bg-[#123329] hover:bg-[#174235]'
+                      : 'cursor-not-allowed border-[#1F3144] bg-[#0D1925] opacity-60'
+                  }`}
+                >
+                  <span className="block font-semibold text-[#A7F3D0]">
+                    Proclama Indipendenza Pacifica
+                  </span>
+                  <span className="mt-0.5 block text-[11px] text-[#9BB4CA]">
+                    Richiede ≥{INDEPENDENCE_AUTONOMY_THRESHOLD} Autonomia
+                  </span>
+                  <span className="mt-1 block font-mono text-[11px] text-[#E5C068]">
+                    {PP_COSTS.puppetRequestIndependence} PP
+                  </span>
+                </button>
+              </div>
+
+              <button
+                type="button"
+                data-testid="puppet-action-war-of-liberation"
+                onClick={() => onPuppetSubjectAction('war_of_liberation')}
+                className="mt-2.5 flex min-h-[38px] w-full cursor-pointer items-center justify-center gap-2 border border-[#F87171] bg-[#7F1D1D] px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#991B1B]"
+              >
+                <Swords className="h-3.5 w-3.5" />
+                <span>Insurrezione Armata — Dichiara Guerra di Liberazione (+3 Div.)</span>
+              </button>
+            </div>
+          )}
+
+          {/* OVERLORD PLAYER: Owned Puppet States & Protectorates Management */}
+          {ownedPuppets.length > 0 && onOverlordPuppetAction && (
+            <div
+              data-testid="overlord-puppets-panel"
+              className="border border-[#385270] bg-[#101C2B] p-4"
+            >
+              <div className="flex items-baseline justify-between gap-2 border-b border-[#223449] pb-2">
+                <div className="flex items-center gap-1.5">
+                  <Crown className="h-4 w-4 text-[#E5C068]" />
+                  <h3 className="font-serif text-base font-semibold text-[#F6F3EC]">
+                    Stati Fantoccio &amp; Protettorati ({ownedPuppets.length})
+                  </h3>
+                </div>
+                <span className="font-mono text-[10.5px] text-[#94A5B8]">
+                  Gestione Imperiale &amp; Autonomia
+                </span>
+              </div>
+
+              <div className="mt-3 space-y-2.5">
+                {ownedPuppets.map((pup) => {
+                  const score = getEffectiveAutonomyScore(pup);
+                  const tier = getAutonomyTierSpec(score);
+                  const canAnnex = canOverlordAnnexPuppet(player, pup);
+                  return (
+                    <div
+                      key={pup.slug}
+                      data-testid={`overlord-puppet-card-${pup.slug}`}
+                      className="border border-[#223449] bg-[#0B141F] p-3 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="font-semibold text-[#F6F3EC]">{pup.name}</span>
+                          <span className="ml-2 font-mono text-[10.5px]" style={{ color: tier.color }}>
+                            {tier.label}
+                          </span>
+                          {pup.refusingTribute && (
+                            <span className="ml-2 font-mono text-[10px] text-[#FCA5A5]">
+                              · Tributi rifiutati
+                            </span>
+                          )}
+                        </div>
+                        <span className="font-mono text-[11px] text-[#7DD3FC] tabular-nums">
+                          Autonomia {score}/100 · {pup.divisions} div.
+                        </span>
+                      </div>
+
+                      <div className="mt-1.5 h-1.5 w-full bg-[#152232]">
+                        <div
+                          className="h-full"
+                          style={{ width: `${score}%`, backgroundColor: tier.color }}
+                        />
+                      </div>
+
+                      <div className="mt-2.5 flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          disabled={player.politicalPower < PP_COSTS.overlordDemandTribute}
+                          onClick={() => onOverlordPuppetAction(pup.slug, 'demand_tribute')}
+                          className={`min-h-[28px] border px-2 text-[10.5px] font-medium ${
+                            player.politicalPower >= PP_COSTS.overlordDemandTribute
+                              ? 'cursor-pointer border-[#39506B] bg-[#162435] text-[#DCE4EE] hover:border-[#C89B3C]'
+                              : 'cursor-not-allowed border-[#1F2C3B] bg-[#101822] text-[#5F6F82]'
+                          }`}
+                        >
+                          Tributi +2 Fab. ({PP_COSTS.overlordDemandTribute} PP)
+                        </button>
+                        <button
+                          type="button"
+                          disabled={
+                            pup.divisions < 2 ||
+                            player.politicalPower < PP_COSTS.overlordLevyDivisions
+                          }
+                          onClick={() => onOverlordPuppetAction(pup.slug, 'levy_divisions')}
+                          className={`min-h-[28px] border px-2 text-[10.5px] font-medium ${
+                            pup.divisions >= 2 &&
+                            player.politicalPower >= PP_COSTS.overlordLevyDivisions
+                              ? 'cursor-pointer border-[#39506B] bg-[#162435] text-[#DCE4EE] hover:border-[#C89B3C]'
+                              : 'cursor-not-allowed border-[#1F2C3B] bg-[#101822] text-[#5F6F82]'
+                          }`}
+                        >
+                          Leva +2 Div. ({PP_COSTS.overlordLevyDivisions} PP)
+                        </button>
+                        <button
+                          type="button"
+                          disabled={player.politicalPower < PP_COSTS.overlordReduceAutonomy}
+                          onClick={() => onOverlordPuppetAction(pup.slug, 'reduce_autonomy')}
+                          className={`min-h-[28px] border px-2 text-[10.5px] font-medium ${
+                            player.politicalPower >= PP_COSTS.overlordReduceAutonomy
+                              ? 'cursor-pointer border-[#39506B] bg-[#162435] text-[#F5D57A] hover:border-[#E5C068]'
+                              : 'cursor-not-allowed border-[#1F2C3B] bg-[#101822] text-[#5F6F82]'
+                          }`}
+                        >
+                          Centralizza -18 ({PP_COSTS.overlordReduceAutonomy} PP)
+                        </button>
+                        <button
+                          type="button"
+                          disabled={player.politicalPower < PP_COSTS.overlordGrantAutonomy}
+                          onClick={() => onOverlordPuppetAction(pup.slug, 'grant_autonomy')}
+                          className={`min-h-[28px] border px-2 text-[10.5px] font-medium ${
+                            player.politicalPower >= PP_COSTS.overlordGrantAutonomy
+                              ? 'cursor-pointer border-[#2D5A4B] bg-[#112A23] text-[#A7F3D0] hover:border-[#34D399]'
+                              : 'cursor-not-allowed border-[#1F2C3B] bg-[#101822] text-[#5F6F82]'
+                          }`}
+                        >
+                          Autonomia +18 ({PP_COSTS.overlordGrantAutonomy} PP)
+                        </button>
+                        <button
+                          type="button"
+                          disabled={
+                            pup.rulingIdeology === player.rulingIdeology ||
+                            player.politicalPower < PP_COSTS.overlordAlignIdeology
+                          }
+                          onClick={() => onOverlordPuppetAction(pup.slug, 'align_ideology')}
+                          className={`min-h-[28px] border px-2 text-[10.5px] font-medium ${
+                            pup.rulingIdeology !== player.rulingIdeology &&
+                            player.politicalPower >= PP_COSTS.overlordAlignIdeology
+                              ? 'cursor-pointer border-[#39506B] bg-[#162435] text-[#DCE4EE] hover:border-[#7DD3FC]'
+                              : 'cursor-not-allowed border-[#1F2C3B] bg-[#101822] text-[#5F6F82]'
+                          }`}
+                        >
+                          Allinea Ideologia ({PP_COSTS.overlordAlignIdeology} PP)
+                        </button>
+                        <button
+                          type="button"
+                          disabled={
+                            !canAnnex || player.politicalPower < PP_COSTS.overlordAnnexPuppet
+                          }
+                          title={`Richiede autonomia ≤${ANNEX_PUPPET_AUTONOMY_THRESHOLD} e ${PP_COSTS.overlordAnnexPuppet} PP`}
+                          onClick={() => onOverlordPuppetAction(pup.slug, 'annex_puppet')}
+                          className={`min-h-[28px] border px-2 text-[10.5px] font-semibold ${
+                            canAnnex && player.politicalPower >= PP_COSTS.overlordAnnexPuppet
+                              ? 'cursor-pointer border-[#DFB963] bg-[#C89B3C] text-[#0C1219] hover:bg-[#D9AE52]'
+                              : 'cursor-not-allowed border-[#1F2C3B] bg-[#101822] text-[#5F6F82]'
+                          }`}
+                        >
+                          Annetti ≤{ANNEX_PUPPET_AUTONOMY_THRESHOLD} ({PP_COSTS.overlordAnnexPuppet} PP)
+                        </button>
+                        <button
+                          type="button"
+                          disabled={player.politicalPower < PP_COSTS.overlordReleasePuppet}
+                          onClick={() => onOverlordPuppetAction(pup.slug, 'release_puppet')}
+                          className={`min-h-[28px] border px-2 text-[10.5px] font-medium ${
+                            player.politicalPower >= PP_COSTS.overlordReleasePuppet
+                              ? 'cursor-pointer border-[#315575] bg-[#132436] text-[#93C5FD] hover:border-[#7DD3FC]'
+                              : 'cursor-not-allowed border-[#1F2C3B] bg-[#101822] text-[#5F6F82]'
+                          }`}
+                        >
+                          <Shield className="mr-1 inline h-3 w-3" />
+                          Libera ({PP_COSTS.overlordReleasePuppet} PP)
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Active Sub-Ideology Banner & Modifiers */}
           <div className="border border-[#C89B3C]/60 bg-[#131E2C] p-4">
             <div className="flex items-start justify-between gap-2">

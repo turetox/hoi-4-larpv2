@@ -79,6 +79,7 @@ function summarizeTechEffects(tech: TechNode): string[] {
   if (ef.manpowerEfficiency) out.push(`-${Math.round(ef.manpowerEfficiency * 100)}% Perdite Umane`);
   if (ef.justificationSpeed) out.push(`-${Math.round(ef.justificationSpeed * 100)}% Tempo Giustificazione`);
   if (ef.stabilityBonus) out.push(`+${ef.stabilityBonus}% Stabilità`);
+  if (ef.navalAttackBonus) out.push(`+${Math.round(ef.navalAttackBonus * 100)}% Potenza Navale`);
   return out;
 }
 
@@ -615,26 +616,33 @@ export function ResearchPanel({
   // and warm reddish-brown right-hand Special Projects (Atomica & Razzi) wing!
   // =========================================================================
   const hasSpecialWing = specialNodes.length > 0;
+  const maxMainCol = Math.max(1, ...mainNodes.map((n) => n.col));
+  const maxMainRow = Math.max(3, ...mainNodes.map((n) => n.row));
 
-  // Layout geometry for main tree (3 columns x 4 rows) with generous header breathing room
-  const MAIN_COL_X = hasSpecialWing ? [168, 376, 584] : [220, 490, 760];
-  const MAIN_ROW_Y = [108, 232, 356, 480];
-  const MAIN_W = hasSpecialWing ? 700 : 980;
-  const TREE_H = 576;
+  // Layout geometry adapts cleanly to 4-col x 5-row domains (military/industrial) and 2-col + Special Projects (scientific)
+  const MAIN_COL_X = hasSpecialWing
+    ? [188, 428]
+    : maxMainCol >= 3
+      ? [164, 368, 572, 776]
+      : [210, 470, 730];
+  const MAIN_ROW_Y =
+    maxMainRow >= 4 ? [104, 214, 324, 434, 544] : [108, 232, 356, 480];
+  const MAIN_W = hasSpecialWing ? 570 : maxMainCol >= 3 ? 910 : 940;
+  const TREE_H = maxMainRow >= 4 ? 640 : 576;
 
   // Layout geometry for right-hand Special Projects wing (2 columns x 3 rows)
-  const SPEC_COL_X = [148, 316];
-  const SPEC_ROW_Y = [118, 256, 394];
-  const SPEC_W = 420;
+  const SPEC_COL_X = [148, 324];
+  const SPEC_ROW_Y = [140, 290, 440];
+  const SPEC_W = 436;
 
   const getMainPos = (node: TechNode) => ({
-    x: MAIN_COL_X[Math.max(0, Math.min(2, node.col))],
-    y: MAIN_ROW_Y[Math.max(0, Math.min(3, node.row))],
+    x: MAIN_COL_X[Math.max(0, Math.min(MAIN_COL_X.length - 1, node.col))],
+    y: MAIN_ROW_Y[Math.max(0, Math.min(MAIN_ROW_Y.length - 1, node.row))],
   });
 
   const getSpecPos = (node: TechNode) => ({
-    x: SPEC_COL_X[Math.max(0, Math.min(1, node.col))],
-    y: SPEC_ROW_Y[Math.max(0, Math.min(2, node.row))],
+    x: SPEC_COL_X[Math.max(0, Math.min(SPEC_COL_X.length - 1, node.col))],
+    y: SPEC_ROW_Y[Math.max(0, Math.min(SPEC_ROW_Y.length - 1, node.row))],
   });
 
   const buildOrthogonalPipe = (
@@ -884,10 +892,10 @@ export function ResearchPanel({
     ? player.powerScore < selectedTech.minPowerRequired
     : false;
 
-  const branchColumnHeaders: Record<TechDomain, [string, string, string]> = {
-    military: ['Artiglieria & Fuoco', 'Fanteria & Corazzati', 'Marina & Aviazione'],
-    industrial: ['Estrazione & Risorse', 'Industria & Produzione', 'Logistica & Genio'],
-    scientific: ['Crittografia & Calcolo', 'Ingegneria Elettronica', 'Rete Radar & Difesa'],
+  const branchColumnHeaders: Record<TechDomain, string[]> = {
+    military: ['Fanteria & Corazzati', 'Artiglieria & Controcarro', 'Marina & Sbarchi', 'Aviazione & Cieli'],
+    industrial: ['Industria & Produzione', 'Estrazione & Risorse', 'Logistica & Ferrovie', 'Sintetici & Fortificazioni'],
+    scientific: ['Elettronica, Medicina & Scienza', 'Calcolo, Crittografia & Radar'],
   };
 
   return (

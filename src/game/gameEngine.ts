@@ -22,12 +22,15 @@ import {
   JustificationBreakdownItem,
   NationRuntimeState,
   NavalInvasionOrder,
+  OverlordPuppetActionType,
   PoliticalActionType,
   POSITIONING_LABELS,
   PP_COSTS,
   ProvinceTile,
+  PuppetSubjectActionType,
   StoryLogEntry,
   TechNode,
+  TerritorialClaim,
   TerritorialPositioning,
   THEATER_LABELS,
   TheaterId,
@@ -36,6 +39,23 @@ import {
   WarJustificationEstimate,
   WarStance,
 } from './gameTypes';
+import {
+  generateFocusTerritorialClaims,
+  getActiveClaimsAgainst,
+  getActiveClaimsHeldBy,
+  getActiveClaimsOnProvince,
+  pickBestBorderTileToFabricateClaim,
+  seedHistoricalClaims,
+} from './territorialClaims';
+import {
+  canOverlordAnnexPuppet,
+  canPuppetRequestPeacefulIndependence,
+  clampAutonomyScore,
+  computeDailyAutonomyDrift,
+  getAutonomyTierSpec,
+  getEffectiveAutonomyScore,
+  getOwnedPuppets,
+} from './puppetSystem';
 import {
   buildCustomNationStateRecord,
   CONTINENT_OPTIONS,
@@ -132,6 +152,10 @@ export {
   togglePeaceProvinceDemand,
   togglePeacePuppetDemand,
   togglePeaceReparationsDemand,
+  getActiveClaimsAgainst,
+  getActiveClaimsHeldBy,
+  getActiveClaimsOnProvince,
+  getOwnedPuppets,
 };
 
 const MONTHS_IT = [
@@ -382,6 +406,9 @@ function buildInitialNation(
     annexedBy: null,
     puppetOf: spec?.initialPuppetOf ?? null,
     puppetOverlordName: getOverlordDisplayName(era, spec?.initialPuppetOf),
+    autonomyScore: spec?.initialPuppetOf ? 45 : 100,
+    tributeLevel: 'normale',
+    refusingTribute: false,
     relationsWithPlayer: isPlayer ? 100 : 0,
     justificationsSent: [],
     casusBelliTargets: {},
@@ -518,8 +545,14 @@ export function createNewCampaign(
   }
 
   const armies = spawnInitialArmies(nations, provinces);
-  const playerFocusTree = generateNationFocusTree(playerRecord, era);
+  const playerFocusTree = generateNationFocusTree(playerRecord, era, {
+    isPuppet: Boolean(playerNation.puppetOf),
+    overlordName:
+      (playerNation.puppetOf && nations[playerNation.puppetOf]?.name) ||
+      playerNation.puppetOverlordName,
+  });
   const techTree = getTechTreeForEra(era);
+  const initialClaims = seedHistoricalClaims(provinces, nations, era);
   const dateLabel = formatCampaignDate(startYear, startMonth, startDay, 0);
 
   return {
@@ -546,6 +579,7 @@ export function createNewCampaign(
     playerFocusTree,
     techTree,
     wars: [],
+    claims: initialClaims,
     ultimatums: [],
     pendingIncomingUltimatum: null,
     activeStoryEvent: null,
@@ -780,8 +814,14 @@ export function createCustomCampaign(
   }
 
   const armies = spawnInitialArmies(nations, provinces);
-  const playerFocusTree = generateNationFocusTree(playerRecord, era);
+  const playerFocusTree = generateNationFocusTree(playerRecord, era, {
+    isPuppet: Boolean(playerNation.puppetOf),
+    overlordName:
+      (playerNation.puppetOf && nations[playerNation.puppetOf]?.name) ||
+      playerNation.puppetOverlordName,
+  });
   const techTree = getTechTreeForEra(era);
+  const initialClaims = seedHistoricalClaims(provinces, nations, era);
   const dateLabel = formatCampaignDate(startYear, startMonth, startDay, 0);
   const continentsLabel = formatContinentsSummary(continents);
   const difficulty: GameDifficulty = config.difficulty ?? 'normale';
@@ -813,6 +853,7 @@ export function createCustomCampaign(
     playerFocusTree,
     techTree,
     wars: [],
+    claims: initialClaims,
     ultimatums: [],
     pendingIncomingUltimatum: null,
     activeStoryEvent: null,
@@ -843,7 +884,8 @@ export function createCustomCampaign(
  */
 export function calculateWarJustification(
   attacker: NationRuntimeState,
-  defender: NationRuntimeState
+  defender: NationRuntimeState,
+  activeClaimsCount = 0
 ): WarJustificationEstimate {
   const positioning = getTerritorialPositioning(attacker, defender);
   const baseDays = 110;
@@ -937,11 +979,23 @@ export function calculateWarJustification(
     rawSum += bonusDelta;
   }
 
-  const daysTotal = Math.max(20, Math.min(320, Math.round(rawSum)));
-  const ppCost = Math.max(
+  // Bonus from active Territorial Claims on target regions!
+  if (activeClaimsCount > 0) {
+    const claimDelta = -Math.round(Math.max(12, rawSum * 0.35));
+    breakdown.push({
+      label: 'Rivendicazioni territoriali',
+      detail: `${activeClaimsCount} ${activeClaimsCount === 1 ? 'settore rivendicato' : 'settori rivendicati'} (-35% tempo, -30% PP)`,
+      daysDelta: claimDelta,
+    });
+    rawSum += claimDelta;
+  }
+
+  const daysTotal = Math.max(16, Math.min(320, Math.round(rawSum)));
+  const rawPpCost = Math.max(
     45,
     Math.min(150, Math.round(68 + (defender.powerScore - attacker.powerScore) * 0.35 + (isDemocraticIdeology(attacker.rulingIdeology) ? 24 : 0)))
   );
+  const ppCost = activeClaimsCount > 0 ? Math.max(28, Math.round(rawPpCost * 0.7)) : rawPpCost;
 
   return {
     daysTotal,
@@ -1477,7 +1531,13 @@ export function startWarJustification(state: CampaignState, targetSlug: string):
   if (player.justificationsSent.some((j) => j.targetSlug === targetSlug)) return state;
   if ((player.casusBelliTargets[targetSlug] ?? 0) > 0) return state;
 
-  const estimate = calculateWarJustification(player, target);
+  const activeClaimsCount = getActiveClaimsAgainst(
+    state.claims,
+    state.provinces,
+    player.slug,
+    targetSlug
+  ).length;
+  const estimate = calculateWarJustification(player, target, activeClaimsCount);
   if (player.politicalPower < estimate.ppCost) return state;
 
   const dateLabel = formatCampaignDate(state.startYear, state.startMonth, state.startDay, state.dayIndex);
@@ -2668,6 +2728,7 @@ function applyFocusEffects(
   if (ef.manpowerRateBonus) next.manpowerRateBonus += ef.manpowerRateBonus;
   if (ef.justificationSpeedBonus) next.justificationSpeedBonus += ef.justificationSpeedBonus;
   if (ef.militaryAttackBonus) next.militaryAttackBonus += ef.militaryAttackBonus;
+  if (ef.militaryDefenseBonus) next.militaryDefenseBonus += ef.militaryDefenseBonus;
   if (ef.freeDivisions) next.divisions += ef.freeDivisions;
   if (ef.navalShips && hasCoast) next.navalPower = (next.navalPower ?? 0) + ef.navalShips;
   if (ef.navalDockyards && hasCoast) {
@@ -2675,6 +2736,9 @@ function applyFocusEffects(
   }
   if (ef.navalAttackBonus) {
     next.navalAttackBonus = Number(((next.navalAttackBonus ?? 0) + ef.navalAttackBonus).toFixed(3));
+  }
+  if (ef.autonomyDelta && next.puppetOf) {
+    next.autonomyScore = clampAutonomyScore(getEffectiveAutonomyScore(next) + ef.autonomyDelta);
   }
 
   return recalcNationPower(next);
@@ -2690,7 +2754,728 @@ function applyTechEffects(nation: NationRuntimeState, tech: TechNode): NationRun
   if (ef.manpowerEfficiency) next.casualtyReductionBonus += ef.manpowerEfficiency;
   if (ef.justificationSpeed) next.justificationSpeedBonus += ef.justificationSpeed;
   if (ef.stabilityBonus) next.stability = Math.min(100, next.stability + ef.stabilityBonus);
+  if (ef.navalAttackBonus) {
+    next.navalAttackBonus = Number(((next.navalAttackBonus ?? 0) + ef.navalAttackBonus).toFixed(3));
+  }
   return recalcNationPower(next);
+}
+
+/**
+ * Executes a political emancipation / freedom action when the player is a Puppet State.
+ */
+export function performPuppetSubjectAction(
+  state: CampaignState,
+  action: PuppetSubjectActionType
+): CampaignState {
+  const player = state.nations[state.playerSlug];
+  if (!player || !player.puppetOf) return state;
+
+  const overlordSlug = player.puppetOf;
+  const overlord = state.nations[overlordSlug];
+  const overlordName = overlord?.name || player.puppetOverlordName || overlordSlug;
+  const dateLabel = formatCampaignDate(state.startYear, state.startMonth, state.startDay, state.dayIndex);
+  const currentAutonomy = getEffectiveAutonomyScore(player);
+
+  if (action === 'claim_autonomy') {
+    if (player.politicalPower < PP_COSTS.puppetClaimAutonomy) return state;
+    const nextAutonomy = clampAutonomyScore(currentAutonomy + 16);
+    const tier = getAutonomyTierSpec(nextAutonomy);
+    return {
+      ...state,
+      nations: {
+        ...state.nations,
+        [player.slug]: {
+          ...player,
+          politicalPower: player.politicalPower - PP_COSTS.puppetClaimAutonomy,
+          autonomyScore: nextAutonomy,
+          stability: Math.min(100, player.stability + 4),
+        },
+        ...(overlord
+          ? {
+              [overlordSlug]: {
+                ...overlord,
+                relationsWithPlayer: Math.max(-100, overlord.relationsWithPlayer - 8),
+              },
+            }
+          : {}),
+      },
+      events: prependEvent(state.events, {
+        id: `evt_pup_aut_${state.dayIndex}`,
+        day: state.dayIndex,
+        dateLabel,
+        tone: 'success',
+        title: `Autonomia Rivendicata (${nextAutonomy}/100 · ${tier.shortLabel})`,
+        detail: `${player.name} amplia il proprio autogoverno nei confronti di ${overlordName} (+16 Autonomia, +4% Stabilità).`,
+      }),
+    };
+  }
+
+  if (action === 'refuse_tribute') {
+    if (player.refusingTribute || player.politicalPower < PP_COSTS.puppetRefuseTribute) return state;
+    const nextAutonomy = clampAutonomyScore(currentAutonomy + 12);
+    return {
+      ...state,
+      nations: {
+        ...state.nations,
+        [player.slug]: {
+          ...player,
+          politicalPower: player.politicalPower - PP_COSTS.puppetRefuseTribute,
+          refusingTribute: true,
+          autonomyScore: nextAutonomy,
+          civilianFactories: player.civilianFactories + 1,
+        },
+        ...(overlord
+          ? {
+              [overlordSlug]: {
+                ...overlord,
+                relationsWithPlayer: Math.max(-100, overlord.relationsWithPlayer - 22),
+              },
+            }
+          : {}),
+      },
+      events: prependEvent(state.events, {
+        id: `evt_pup_ref_${state.dayIndex}`,
+        day: state.dayIndex,
+        dateLabel,
+        tone: 'warning',
+        title: `Tributi Rifiutati a ${overlordName}`,
+        detail: `${player.name} sospende i tributi industriali verso ${overlordName} (+12 Autonomia, +1 Fabbrica Civile, autonomia in crescita giornaliera).`,
+      }),
+    };
+  }
+
+  if (action === 'raise_liberation_militia') {
+    if (player.politicalPower < PP_COSTS.puppetRaiseMilitia) return state;
+    const nextAutonomy = clampAutonomyScore(currentAutonomy + 10);
+    let nextArmies = state.armies;
+    let tmp = state;
+    for (let i = 0; i < 2; i++) {
+      nextArmies = deployRecruitedDivisionToMap(tmp, player.slug);
+      tmp = { ...tmp, armies: nextArmies };
+    }
+    const updatedPlayer = recalcNationPower({
+      ...player,
+      politicalPower: player.politicalPower - PP_COSTS.puppetRaiseMilitia,
+      autonomyScore: nextAutonomy,
+      divisions: player.divisions + 2,
+      warSupport: Math.min(100, player.warSupport + 8),
+    });
+    return {
+      ...state,
+      nations: {
+        ...state.nations,
+        [player.slug]: updatedPlayer,
+        ...(overlord
+          ? {
+              [overlordSlug]: {
+                ...overlord,
+                relationsWithPlayer: Math.max(-100, overlord.relationsWithPlayer - 14),
+              },
+            }
+          : {}),
+      },
+      armies: nextArmies,
+      events: prependEvent(state.events, {
+        id: `evt_pup_mil_${state.dayIndex}`,
+        day: state.dayIndex,
+        dateLabel,
+        tone: 'success',
+        title: 'Milizie Patriottiche Mobilitate (+2 Divisioni)',
+        detail: `Nuove brigate nazionali si schierano per preparare l’emancipazione di ${player.name} (+10 Autonomia, +8% Supporto Bellico).`,
+      }),
+    };
+  }
+
+  if (action === 'request_independence') {
+    if (
+      !canPuppetRequestPeacefulIndependence(player) ||
+      player.politicalPower < PP_COSTS.puppetRequestIndependence
+    ) {
+      return state;
+    }
+    const freedPlayer = recalcNationPower({
+      ...player,
+      politicalPower: player.politicalPower - PP_COSTS.puppetRequestIndependence,
+      puppetOf: null,
+      puppetOverlordName: null,
+      autonomyScore: 100,
+      refusingTribute: false,
+      stability: Math.min(100, player.stability + 10),
+    });
+    return {
+      ...state,
+      nations: {
+        ...state.nations,
+        [player.slug]: freedPlayer,
+        ...(overlord
+          ? {
+              [overlordSlug]: {
+                ...overlord,
+                relationsWithPlayer: Math.max(-40, overlord.relationsWithPlayer - 15),
+              },
+            }
+          : {}),
+      },
+      events: prependEvent(state.events, {
+        id: `evt_pup_free_${state.dayIndex}`,
+        day: state.dayIndex,
+        dateLabel,
+        tone: 'success',
+        title: `INDIPENDENZA PROCLAMATA: ${player.name.toUpperCase()} È LIBERA!`,
+        detail: `Grazie all’alta autonomia raggiunta, ${player.name} ha negoziato la piena sovranità da ${overlordName} senza spargimento di sangue.`,
+      }),
+    };
+  }
+
+  if (action === 'war_of_liberation') {
+    let nextArmies = state.armies;
+    let tmp = state;
+    for (let i = 0; i < 3; i++) {
+      nextArmies = deployRecruitedDivisionToMap(tmp, player.slug);
+      tmp = { ...tmp, armies: nextArmies };
+    }
+    const freedPlayer = recalcNationPower({
+      ...player,
+      puppetOf: null,
+      puppetOverlordName: null,
+      autonomyScore: 100,
+      refusingTribute: false,
+      divisions: player.divisions + 3,
+      warSupport: Math.min(100, player.warSupport + 15),
+    });
+    let nextState: CampaignState = {
+      ...state,
+      nations: {
+        ...state.nations,
+        [player.slug]: freedPlayer,
+      },
+      armies: nextArmies,
+      events: prependEvent(state.events, {
+        id: `evt_pup_warlib_${state.dayIndex}`,
+        day: state.dayIndex,
+        dateLabel,
+        tone: 'war',
+        title: `GUERRA DI LIBERAZIONE CONTRO ${overlordName.toUpperCase()}!`,
+        detail: `${player.name} spezza le catene dello stato fantoccio e mobilita +3 divisioni patriottiche per conquistare la libertà sul campo!`,
+      }),
+    };
+    if (overlord && !overlord.annexedBy && !isAtWarWith(nextState, player.slug, overlordSlug)) {
+      nextState = declareWar(nextState, player.slug, overlordSlug, true);
+    }
+    return nextState;
+  }
+
+  return state;
+}
+
+/**
+ * Executes a political management action by the Overlord (Padrone) on one of its Puppet States.
+ */
+export function performOverlordPuppetAction(
+  state: CampaignState,
+  puppetSlug: string,
+  action: OverlordPuppetActionType
+): CampaignState {
+  const player = state.nations[state.playerSlug];
+  const puppet = state.nations[puppetSlug];
+  if (!player || !puppet || puppet.annexedBy || puppet.puppetOf !== player.slug) return state;
+
+  const dateLabel = formatCampaignDate(state.startYear, state.startMonth, state.startDay, state.dayIndex);
+  const currentAutonomy = getEffectiveAutonomyScore(puppet);
+
+  if (action === 'demand_tribute') {
+    if (player.politicalPower < PP_COSTS.overlordDemandTribute) return state;
+    const nextAutonomy = clampAutonomyScore(currentAutonomy - 6);
+    const updatedPlayer = recalcNationPower({
+      ...player,
+      politicalPower: player.politicalPower - PP_COSTS.overlordDemandTribute,
+      civilianFactories: player.civilianFactories + 2,
+    });
+    const updatedPuppet = recalcNationPower({
+      ...puppet,
+      tributeLevel: 'pesante',
+      refusingTribute: false,
+      autonomyScore: nextAutonomy,
+      civilianFactories: Math.max(1, puppet.civilianFactories - 1),
+      relationsWithPlayer: Math.max(-100, puppet.relationsWithPlayer - 18),
+    });
+    return {
+      ...state,
+      nations: {
+        ...state.nations,
+        [player.slug]: updatedPlayer,
+        [puppet.slug]: updatedPuppet,
+      },
+      events: prependEvent(state.events, {
+        id: `evt_ov_trib_${state.dayIndex}_${puppet.slug}`,
+        day: state.dayIndex,
+        dateLabel,
+        tone: 'info',
+        title: `Tributi Industriali da ${puppet.name}`,
+        detail: `${puppet.name} versa quote industriali pesanti (+2 Fabbriche Civili, autonomia fantoccio a ${nextAutonomy}/100).`,
+      }),
+    };
+  }
+
+  if (action === 'levy_divisions') {
+    if (player.politicalPower < PP_COSTS.overlordLevyDivisions) return state;
+    const nextAutonomy = clampAutonomyScore(currentAutonomy - 5);
+    let nextArmies = state.armies;
+    let tmp = state;
+    for (let i = 0; i < 2; i++) {
+      nextArmies = deployRecruitedDivisionToMap(tmp, player.slug);
+      tmp = { ...tmp, armies: nextArmies };
+    }
+    const updatedPlayer = recalcNationPower({
+      ...player,
+      politicalPower: player.politicalPower - PP_COSTS.overlordLevyDivisions,
+      divisions: player.divisions + 2,
+    });
+    const updatedPuppet = recalcNationPower({
+      ...puppet,
+      autonomyScore: nextAutonomy,
+      relationsWithPlayer: Math.max(-100, puppet.relationsWithPlayer - 12),
+    });
+    return {
+      ...state,
+      nations: {
+        ...state.nations,
+        [player.slug]: updatedPlayer,
+        [puppet.slug]: updatedPuppet,
+      },
+      armies: nextArmies,
+      events: prependEvent(state.events, {
+        id: `evt_ov_levy_${state.dayIndex}_${puppet.slug}`,
+        day: state.dayIndex,
+        dateLabel,
+        tone: 'success',
+        title: `Leva Coloniale da ${puppet.name} (+2 Divisioni)`,
+        detail: `Due divisioni ausiliarie vengono arruolate da ${puppet.name} e inquadrate nel tuo esercito.`,
+      }),
+    };
+  }
+
+  if (action === 'reduce_autonomy') {
+    if (player.politicalPower < PP_COSTS.overlordReduceAutonomy) return state;
+    const nextAutonomy = clampAutonomyScore(currentAutonomy - 18);
+    const tier = getAutonomyTierSpec(nextAutonomy);
+    return {
+      ...state,
+      nations: {
+        ...state.nations,
+        [player.slug]: {
+          ...player,
+          politicalPower: player.politicalPower - PP_COSTS.overlordReduceAutonomy,
+        },
+        [puppet.slug]: {
+          ...puppet,
+          autonomyScore: nextAutonomy,
+          relationsWithPlayer: Math.max(-100, puppet.relationsWithPlayer - 10),
+        },
+      },
+      events: prependEvent(state.events, {
+        id: `evt_ov_red_${state.dayIndex}_${puppet.slug}`,
+        day: state.dayIndex,
+        dateLabel,
+        tone: 'warning',
+        title: `Centralizzazione di ${puppet.name} (${nextAutonomy}/100 · ${tier.shortLabel})`,
+        detail: `L’autonomia di ${puppet.name} scende di -18 punti.${nextAutonomy <= 22 ? ' Ora lo stato fantoccio è pronto per l’annessione pacifica!' : ''}`,
+      }),
+    };
+  }
+
+  if (action === 'grant_autonomy') {
+    if (player.politicalPower < PP_COSTS.overlordGrantAutonomy) return state;
+    const nextAutonomy = clampAutonomyScore(currentAutonomy + 18);
+    const tier = getAutonomyTierSpec(nextAutonomy);
+    return {
+      ...state,
+      nations: {
+        ...state.nations,
+        [player.slug]: {
+          ...player,
+          politicalPower: player.politicalPower - PP_COSTS.overlordGrantAutonomy,
+          stability: Math.min(100, player.stability + 4),
+        },
+        [puppet.slug]: {
+          ...puppet,
+          tributeLevel: 'basso',
+          autonomyScore: nextAutonomy,
+          relationsWithPlayer: Math.min(100, puppet.relationsWithPlayer + 22),
+        },
+      },
+      events: prependEvent(state.events, {
+        id: `evt_ov_grt_${state.dayIndex}_${puppet.slug}`,
+        day: state.dayIndex,
+        dateLabel,
+        tone: 'success',
+        title: `Concessione di Autonomia a ${puppet.name} (${nextAutonomy}/100 · ${tier.shortLabel})`,
+        detail: `Le relazioni con ${puppet.name} migliorano (+22) e la stabilità interna sale (+4%).`,
+      }),
+    };
+  }
+
+  if (action === 'align_ideology') {
+    if (player.politicalPower < PP_COSTS.overlordAlignIdeology) return state;
+    const nextAutonomy = clampAutonomyScore(currentAutonomy - 8);
+    return {
+      ...state,
+      nations: {
+        ...state.nations,
+        [player.slug]: {
+          ...player,
+          politicalPower: player.politicalPower - PP_COSTS.overlordAlignIdeology,
+        },
+        [puppet.slug]: {
+          ...puppet,
+          rulingIdeology: player.rulingIdeology,
+          subIdeology: player.subIdeology,
+          ideologySupport: shiftIdeologySupport(puppet.ideologySupport, player.rulingIdeology, 45),
+          autonomyScore: nextAutonomy,
+        },
+      },
+      events: prependEvent(state.events, {
+        id: `evt_ov_align_${state.dayIndex}_${puppet.slug}`,
+        day: state.dayIndex,
+        dateLabel,
+        tone: 'info',
+        title: `Allineamento Ideologico di ${puppet.name}`,
+        detail: `Il governo di ${puppet.name} adotta la dottrina ${getSubIdeologySpec(player.subIdeology).name} (-8 Autonomia).`,
+      }),
+    };
+  }
+
+  if (action === 'annex_puppet') {
+    if (
+      !canOverlordAnnexPuppet(player, puppet) ||
+      player.politicalPower < PP_COSTS.overlordAnnexPuppet
+    ) {
+      return state;
+    }
+    const nextProvinces: Record<string, ProvinceTile> = { ...state.provinces };
+    for (const prov of Object.values(nextProvinces)) {
+      if (prov.ownerSlug === puppet.slug) {
+        nextProvinces[prov.id] = {
+          ...prov,
+          ownerSlug: player.slug,
+          controllerSlug: player.slug,
+          isCapital: false,
+        };
+      }
+    }
+    rebalanceNationProvinceValues(nextProvinces);
+    const nextArmies = state.armies.filter((a) => a.ownerSlug !== puppet.slug);
+    const updatedPlayer = recalcNationPower({
+      ...player,
+      politicalPower: player.politicalPower - PP_COSTS.overlordAnnexPuppet,
+      civilianFactories: player.civilianFactories + Math.max(1, Math.round(puppet.civilianFactories * 0.8)),
+      militaryFactories: player.militaryFactories + Math.max(1, Math.round(puppet.militaryFactories * 0.8)),
+      population: player.population + Math.round(puppet.population * 0.65),
+    });
+    const annexedPuppet: NationRuntimeState = {
+      ...puppet,
+      annexedBy: player.slug,
+      puppetOf: null,
+      divisions: 0,
+    };
+    return {
+      ...state,
+      provinces: nextProvinces,
+      armies: nextArmies,
+      territoriesAnnexed: state.territoriesAnnexed + 1,
+      nations: {
+        ...state.nations,
+        [player.slug]: updatedPlayer,
+        [puppet.slug]: annexedPuppet,
+      },
+      events: prependEvent(state.events, {
+        id: `evt_ov_annex_${state.dayIndex}_${puppet.slug}`,
+        day: state.dayIndex,
+        dateLabel,
+        tone: 'success',
+        title: `Integrazione Completa: ${puppet.name} Annessa!`,
+        detail: `Lo stato integrato di ${puppet.name} viene assorbito pacificamente nei confini di ${player.name} insieme a industrie e territori.`,
+      }),
+    };
+  }
+
+  if (action === 'release_puppet') {
+    if (player.politicalPower < PP_COSTS.overlordReleasePuppet) return state;
+    return {
+      ...state,
+      worldTension: Math.max(0, Number((state.worldTension - 4).toFixed(1))),
+      nations: {
+        ...state.nations,
+        [player.slug]: {
+          ...player,
+          politicalPower: player.politicalPower - PP_COSTS.overlordReleasePuppet,
+          stability: Math.min(100, player.stability + 6),
+        },
+        [puppet.slug]: {
+          ...puppet,
+          puppetOf: null,
+          puppetOverlordName: null,
+          autonomyScore: 100,
+          refusingTribute: false,
+          relationsWithPlayer: Math.min(100, puppet.relationsWithPlayer + 35),
+        },
+      },
+      events: prependEvent(state.events, {
+        id: `evt_ov_rel_${state.dayIndex}_${puppet.slug}`,
+        day: state.dayIndex,
+        dateLabel,
+        tone: 'success',
+        title: `Indipendenza Concessa a ${puppet.name}`,
+        detail: `${player.name} riconosce la piena sovranità di ${puppet.name} (+35 Relazioni, +6% Stabilità, -4% Tensione).`,
+      }),
+    };
+  }
+
+  return state;
+}
+
+/**
+ * Fabricates a territorial claim on a specific border sub-tile (part of a region) of `targetSlug`.
+ */
+export function fabricateBorderClaim(
+  state: CampaignState,
+  targetSlug: string,
+  preferredProvinceId?: string
+): CampaignState {
+  const player = state.nations[state.playerSlug];
+  const target = state.nations[targetSlug];
+  if (!player || !target || target.slug === player.slug || target.annexedBy) return state;
+  if (player.politicalPower < PP_COSTS.fabricateBorderClaim) return state;
+
+  const tile = pickBestBorderTileToFabricateClaim(state, player.slug, targetSlug, preferredProvinceId);
+  if (!tile) return state;
+
+  const dateLabel = formatCampaignDate(state.startYear, state.startMonth, state.startDay, state.dayIndex);
+  const newClaim: TerritorialClaim = {
+    id: `clm_fab_${state.dayIndex}_${player.slug}_${tile.id}`,
+    claimantSlug: player.slug,
+    provinceId: tile.id,
+    regionName: tile.regionName || tile.name,
+    source: 'fabricated',
+    reason: `Rivendicazione di confine su ${tile.name} (${tile.regionName || tile.name})`,
+    createdDay: state.dayIndex,
+  };
+
+  return {
+    ...state,
+    worldTension: Math.min(100, Number((state.worldTension + 2).toFixed(1))),
+    claims: [newClaim, ...(state.claims ?? [])],
+    nations: {
+      ...state.nations,
+      [player.slug]: {
+        ...player,
+        politicalPower: player.politicalPower - PP_COSTS.fabricateBorderClaim,
+      },
+      [target.slug]: {
+        ...target,
+        relationsWithPlayer: Math.max(-100, target.relationsWithPlayer - 15),
+      },
+    },
+    events: prependEvent(state.events, {
+      id: `evt_clm_fab_${state.dayIndex}_${tile.id}`,
+      day: state.dayIndex,
+      dateLabel,
+      tone: 'warning',
+      title: `Nuova Rivendicazione: ${tile.name} (${target.name})`,
+      detail: `${player.name} rivendica ufficialmente il settore ${tile.name} nella regione ${tile.regionName || tile.name}. Giustificazione di guerra scontata (-35% tempo, -30% PP).`,
+    }),
+  };
+}
+
+/**
+ * Demands ONLY the specific claimed sub-tiles from `targetSlug`.
+ * If accepted, transfers just those partial-region tiles; if refused, grants immediate 45-day Casus Belli!
+ */
+export function demandClaimedTerritories(
+  state: CampaignState,
+  targetSlug: string,
+  rng: () => number = Math.random
+): CampaignState {
+  const player = state.nations[state.playerSlug];
+  const target = state.nations[targetSlug];
+  if (!player || !target || target.slug === player.slug || target.annexedBy) return state;
+  if (isAtWarWith(state, player.slug, targetSlug)) return state;
+  if (player.politicalPower < PP_COSTS.demandClaimedTerritories) return state;
+
+  const claimed = getActiveClaimsAgainst(state.claims, state.provinces, player.slug, targetSlug);
+  if (claimed.length === 0) return state;
+
+  const dateLabel = formatCampaignDate(state.startYear, state.startMonth, state.startDay, state.dayIndex);
+  const diffPenalty = DIFFICULTY_CONFIGS[state.difficulty ?? 'normale'].ultimatumResistancePenalty;
+  const powerRatio = player.powerScore / Math.max(12, target.powerScore);
+  const divRatio = player.divisions / Math.max(1, target.divisions);
+  const targetOwnedCount = Object.values(state.provinces).filter((p) => p.ownerSlug === targetSlug).length;
+
+  // Partial-region cession is more achievable than total annexation, yet still tough against strong states
+  const rawChance =
+    14 +
+    (powerRatio - 1.1) * 28 +
+    (divRatio - 1.1) * 12 -
+    claimed.length * 7 -
+    (target.powerScore >= 60 ? 22 : target.powerScore >= 40 ? 12 : 0) -
+    diffPenalty;
+  const acceptanceChance = Math.max(4, Math.min(72, Math.round(rawChance)));
+  const accepted = rng() * 100 < acceptanceChance;
+
+  if (accepted) {
+    const nextProvinces: Record<string, ProvinceTile> = { ...state.provinces };
+    const transferredNames: string[] = [];
+    let remainingTargetTiles = targetOwnedCount;
+
+    for (const c of claimed) {
+      const prov = nextProvinces[c.provinceId];
+      if (!prov || prov.ownerSlug !== targetSlug) continue;
+      // Preserve at least 1 tile if target had multiple tiles, so partial claims don't silently full-annex
+      if (remainingTargetTiles <= 1 && targetOwnedCount > 1) break;
+      nextProvinces[prov.id] = {
+        ...prov,
+        ownerSlug: player.slug,
+        controllerSlug: player.slug,
+        isCapital: false,
+      };
+      transferredNames.push(prov.name);
+      remainingTargetTiles--;
+    }
+
+    // Ensure target still has a capital if it still owns provinces
+    const targetLeft = Object.values(nextProvinces).filter((p) => p.ownerSlug === targetSlug);
+    if (targetLeft.length > 0 && !targetLeft.some((p) => p.isCapital)) {
+      targetLeft.sort((a, b) => b.victoryPoints - a.victoryPoints);
+      nextProvinces[targetLeft[0].id] = { ...targetLeft[0], isCapital: true };
+    }
+    rebalanceNationProvinceValues(nextProvinces);
+
+    const updatedPlayer = recalcNationPower({
+      ...player,
+      politicalPower: player.politicalPower - PP_COSTS.demandClaimedTerritories,
+      civilianFactories: player.civilianFactories + 1,
+    });
+    const updatedTarget = recalcNationPower({
+      ...target,
+      annexedBy: targetLeft.length === 0 ? player.slug : target.annexedBy,
+      relationsWithPlayer: Math.max(-100, target.relationsWithPlayer - 35),
+    });
+
+    return {
+      ...state,
+      worldTension: Math.min(100, Number((state.worldTension + 5).toFixed(1))),
+      provinces: nextProvinces,
+      nations: {
+        ...state.nations,
+        [player.slug]: updatedPlayer,
+        [target.slug]: updatedTarget,
+      },
+      events: prependEvent(state.events, {
+        id: `evt_clm_acc_${state.dayIndex}_${targetSlug}`,
+        day: state.dayIndex,
+        dateLabel,
+        tone: 'success',
+        title: `${target.name} Cede i Territori Rivendicati!`,
+        detail: `Sotto pressione diplomatica (${acceptanceChance}%), ${target.name} ha ceduto ${transferredNames.join(', ')} a ${player.name}.`,
+      }),
+    };
+  }
+
+  // Refused: grant immediate Casus Belli!
+  return {
+    ...state,
+    worldTension: Math.min(100, Number((state.worldTension + 4).toFixed(1))),
+    nations: {
+      ...state.nations,
+      [player.slug]: {
+        ...player,
+        politicalPower: player.politicalPower - PP_COSTS.demandClaimedTerritories,
+        casusBelliTargets: {
+          ...player.casusBelliTargets,
+          [targetSlug]: 45,
+        },
+      },
+      [target.slug]: {
+        ...target,
+        relationsWithPlayer: Math.max(-100, target.relationsWithPlayer - 30),
+      },
+    },
+    events: prependEvent(state.events, {
+      id: `evt_clm_rej_${state.dayIndex}_${targetSlug}`,
+      day: state.dayIndex,
+      dateLabel,
+      tone: 'war',
+      title: `${target.name} Respinge le Rivendicazioni!`,
+      detail: `${target.name} rifiuta di cedere i settori rivendicati (probabilità ${acceptanceChance}%). Hai ottenuto un Casus Belli immediato valido 45 giorni!`,
+    }),
+  };
+}
+
+/**
+ * Allows the player to peacefully cede specific sub-tiles claimed by `claimantSlug`
+ * to defuse tensions, improve relations, and gain stability/PP.
+ */
+export function cedeClaimedTerritories(
+  state: CampaignState,
+  claimantSlug: string
+): CampaignState {
+  const player = state.nations[state.playerSlug];
+  const claimant = state.nations[claimantSlug];
+  if (!player || !claimant || claimant.annexedBy || claimant.slug === player.slug) return state;
+
+  const foreignClaims = getActiveClaimsAgainst(state.claims, state.provinces, claimantSlug, player.slug);
+  if (foreignClaims.length === 0) return state;
+
+  const playerProvs = Object.values(state.provinces).filter((p) => p.ownerSlug === player.slug);
+  if (playerProvs.length <= 1) return state;
+
+  const nextProvinces: Record<string, ProvinceTile> = { ...state.provinces };
+  const cededNames: string[] = [];
+  let remainingPlayerTiles = playerProvs.length;
+
+  for (const c of foreignClaims) {
+    if (remainingPlayerTiles <= 1) break;
+    const prov = nextProvinces[c.provinceId];
+    if (!prov || prov.ownerSlug !== player.slug || prov.isCapital) continue;
+    nextProvinces[prov.id] = {
+      ...prov,
+      ownerSlug: claimantSlug,
+      controllerSlug: claimantSlug,
+      isCapital: false,
+    };
+    cededNames.push(prov.name);
+    remainingPlayerTiles--;
+  }
+
+  if (cededNames.length === 0) return state;
+  rebalanceNationProvinceValues(nextProvinces);
+
+  const dateLabel = formatCampaignDate(state.startYear, state.startMonth, state.startDay, state.dayIndex);
+  return {
+    ...state,
+    worldTension: Math.max(0, Number((state.worldTension - 4).toFixed(1))),
+    provinces: nextProvinces,
+    nations: {
+      ...state.nations,
+      [player.slug]: {
+        ...player,
+        politicalPower: Math.min(2000, player.politicalPower + 35),
+        stability: Math.min(100, player.stability + 4),
+      },
+      [claimantSlug]: {
+        ...claimant,
+        relationsWithPlayer: Math.min(100, claimant.relationsWithPlayer + 40),
+      },
+    },
+    events: prependEvent(state.events, {
+      id: `evt_clm_cede_${state.dayIndex}_${claimantSlug}`,
+      day: state.dayIndex,
+      dateLabel,
+      tone: 'info',
+      title: `Accordo di Confine con ${claimant.name}`,
+      detail: `${player.name} cede pacificamente ${cededNames.join(', ')} a ${claimant.name} (+40 Relazioni, +35 PP, -4% Tensione).`,
+    }),
+  };
 }
 
 /**
@@ -2731,6 +3516,20 @@ export function advanceCampaignDay(
     player.mobilizedRate = Math.max(targetRate, player.mobilizedRate - 0.0012);
   }
 
+  // Passive daily autonomy drift for player if puppet
+  if (player.puppetOf) {
+    const drift = computeDailyAutonomyDrift(player);
+    if (drift !== 0) {
+      player.autonomyScore = Math.max(
+        0,
+        Math.min(100, Number(((player.autonomyScore ?? 45) + drift).toFixed(2)))
+      );
+    }
+  }
+
+  let claims = prev.claims ?? [];
+  let pendingLiberationOverlordSlug: string | null = null;
+
   // Active Focus progress
   if (player.activeFocus) {
     const nextProgress = player.activeFocus.daysProgress + 1;
@@ -2740,6 +3539,7 @@ export function advanceCampaignDay(
         player.completedFocusIds = [...player.completedFocusIds, focusNode.id];
         player.activeFocus = null;
         const playerHasCoast = getNationCoastalProvinces(prev.provinces, player.slug).length > 0;
+        const prevOverlordSlug = player.puppetOf;
         player = applyFocusEffects(player, focusNode, playerHasCoast);
         if (focusNode.effects.freeDivisions && focusNode.effects.freeDivisions > 0) {
           let tmp = { ...prev, armies };
@@ -2748,6 +3548,55 @@ export function advanceCampaignDay(
             tmp = { ...tmp, armies };
           }
         }
+
+        // Handle Focus-Tree Territorial Claims generation!
+        if (
+          focusNode.effects.grantHistoricalClaims ||
+          (focusNode.effects.grantBorderClaimsCount && focusNode.effects.grantBorderClaimsCount > 0)
+        ) {
+          const newClaims = generateFocusTerritorialClaims(
+            { ...prev, claims, nations: { ...nations, [player.slug]: player } },
+            player.slug,
+            {
+              historicalFirst: Boolean(focusNode.effects.grantHistoricalClaims),
+              count: focusNode.effects.grantBorderClaimsCount ?? 2,
+              reason: `Focus: ${focusNode.title}`,
+            }
+          );
+          if (newClaims.length > 0) {
+            claims = [...newClaims, ...claims];
+          }
+        }
+
+        // Handle Overlord Puppet Loyalty bonus from Focus!
+        if (focusNode.effects.puppetLoyaltyBonus && focusNode.effects.puppetLoyaltyBonus > 0) {
+          for (const [slug, n] of Object.entries(nations)) {
+            if (!n.annexedBy && n.puppetOf === player.slug) {
+              nations[slug] = {
+                ...n,
+                autonomyScore: clampAutonomyScore(
+                  getEffectiveAutonomyScore(n) - focusNode.effects.puppetLoyaltyBonus
+                ),
+              };
+            }
+          }
+        }
+
+        // Handle Independence declaration from Freedom Focus Tree apex!
+        if (focusNode.effects.declareIndependence && prevOverlordSlug) {
+          player = {
+            ...player,
+            puppetOf: null,
+            puppetOverlordName: null,
+            autonomyScore: 100,
+            refusingTribute: false,
+          };
+          // Armed insurrection focus starts War of Liberation against former overlord
+          if (focusNode.id === 'lib_armed_3') {
+            pendingLiberationOverlordSlug = prevOverlordSlug;
+          }
+        }
+
         events.unshift({
           id: `evt_foc_${dayIndex}_${focusNode.id}`,
           day: dayIndex,
@@ -2834,12 +3683,22 @@ export function advanceCampaignDay(
     worldTension,
     nations,
     armies,
+    claims,
     events: events.slice(0, 40),
     warsWon,
     territoriesAnnexed,
     phase,
     endSnapshot,
   };
+
+  if (
+    pendingLiberationOverlordSlug &&
+    nextState.nations[pendingLiberationOverlordSlug] &&
+    !nextState.nations[pendingLiberationOverlordSlug].annexedBy &&
+    !isAtWarWith(nextState, nextState.playerSlug, pendingLiberationOverlordSlug)
+  ) {
+    nextState = declareWar(nextState, nextState.playerSlug, pendingLiberationOverlordSlug, true);
+  }
 
   const resolvedUltimatums: Ultimatum[] = [];
   for (const u of prev.ultimatums) {

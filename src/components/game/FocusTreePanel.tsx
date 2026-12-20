@@ -112,6 +112,35 @@ function FocusEmblemSvg({ node }: { node: FocusNode }) {
       );
     }
 
+    if (id.startsWith('ind_air')) {
+      return (
+        <svg viewBox="0 0 36 36" className="h-7 w-7" aria-hidden="true">
+          <path
+            d="M4 18l11-2 3-8 3 8 11 2-11 3-2 7-2-7-11-3z"
+            fill="#1E3A5F"
+            stroke="#7DD3FC"
+            strokeWidth="1.6"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+    }
+
+    if (id.startsWith('ind_fort')) {
+      return (
+        <svg viewBox="0 0 36 36" className="h-7 w-7" aria-hidden="true">
+          <path
+            d="M9 11h4v4h3v-4h4v4h3v-4h4v16H9V11z"
+            fill="#475569"
+            stroke="#E5C068"
+            strokeWidth="1.7"
+            strokeLinejoin="round"
+          />
+          <rect x="15.5" y="19" width="5" height="8" fill="#1E293B" stroke="#CBD5E1" strokeWidth="1.2" />
+        </svg>
+      );
+    }
+
     // Industry / Construction / Root
     return (
       <svg viewBox="0 0 36 36" className="h-7 w-7" aria-hidden="true">
@@ -125,6 +154,44 @@ function FocusEmblemSvg({ node }: { node: FocusNode }) {
         <path d="M21 14V8h3.5v6" fill="#94A3B8" stroke="#CBD5E1" strokeWidth="1.4" />
         <rect x="10.5" y="21.5" width="3" height="3" fill="#F5D57A" />
         <rect x="15.5" y="21.5" width="3" height="3" fill="#F5D57A" />
+      </svg>
+    );
+  }
+
+  // Freedom & Autonomy Wing (Broken chains & Liberty torch)
+  if (node.category === 'freedom') {
+    return (
+      <svg viewBox="0 0 36 36" className="h-7 w-7" aria-hidden="true">
+        <path
+          d="M18 7c2.4 3 3.2 5.4 1.2 8 1.5-0.8 2.6-0.4 2.4 1.3-0.3 2.4-2.1 3.7-3.6 3.7s-3.3-1.3-3.6-3.7c-0.2-1.7 0.9-2.1 2.4-1.3-2-2.6-1.2-5 1.2-8z"
+          fill="#F59E0B"
+          stroke="#FEF08A"
+          strokeWidth="1.3"
+        />
+        <path
+          d="M15 20h6l-1.5 9h-3L15 20z"
+          fill="#34D399"
+          stroke="#064E3B"
+          strokeWidth="1.4"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M7 22l4-3M29 22l-4-3"
+          stroke="#6EE7B7"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+        />
+      </svg>
+    );
+  }
+
+  // Irredentist Territorial Claims Branch
+  if (node.branchId === 'branch_claims') {
+    return (
+      <svg viewBox="0 0 36 36" className="h-7 w-7" aria-hidden="true">
+        <circle cx="18" cy="18" r="9.5" fill="none" stroke="#F59E0B" strokeWidth="1.7" />
+        <path d="M18 6v5M18 25v5M6 18h5M25 18h5" stroke="#FDE68A" strokeWidth="1.7" strokeLinecap="round" />
+        <path d="M16 12v12M16 12l8 3-8 3" fill="#DC2626" stroke="#FEF08A" strokeWidth="1.4" strokeLinejoin="round" />
       </svg>
     );
   }
@@ -331,6 +398,7 @@ export function FocusTreePanel({ campaign, onStartFocus, onClose }: FocusTreePan
   const nodes = campaign.playerFocusTree;
   const politicalNodes = useMemo(() => nodes.filter((n) => n.category === 'political'), [nodes]);
   const industrialNodes = useMemo(() => nodes.filter((n) => n.category === 'industrial'), [nodes]);
+  const freedomNodes = useMemo(() => nodes.filter((n) => n.category === 'freedom'), [nodes]);
 
   const politicalMaxCol = useMemo(
     () => Math.max(0, ...politicalNodes.map((n) => n.col)),
@@ -342,6 +410,20 @@ export function FocusTreePanel({ campaign, onStartFocus, onClose }: FocusTreePan
         ? Math.min(...industrialNodes.map((n) => n.col))
         : politicalMaxCol + 1,
     [industrialNodes, politicalMaxCol]
+  );
+  const industrialMaxCol = useMemo(
+    () =>
+      industrialNodes.length > 0
+        ? Math.max(...industrialNodes.map((n) => n.col))
+        : industrialMinCol,
+    [industrialNodes, industrialMinCol]
+  );
+  const freedomMinCol = useMemo(
+    () =>
+      freedomNodes.length > 0
+        ? Math.min(...freedomNodes.map((n) => n.col))
+        : industrialMaxCol + 1,
+    [freedomNodes, industrialMaxCol]
   );
 
   const [selectedId, setSelectedId] = useState<string>(() => {
@@ -411,13 +493,16 @@ export function FocusTreePanel({ campaign, onStartFocus, onClose }: FocusTreePan
 
   const selectedAvail = selectedNode ? getFocusAvailability(campaign, selectedNode) : null;
 
-  const jumpToWing = (wing: 'political' | 'industrial') => {
+  const jumpToWing = (wing: 'political' | 'industrial' | 'freedom') => {
     const el = scrollContainerRef.current;
     if (!el) return;
     if (wing === 'political') {
       el.scrollTo({ left: 0, behavior: 'smooth' });
-    } else {
+    } else if (wing === 'industrial') {
       const targetX = Math.max(0, (PAD_X + industrialMinCol * COL_W - 40) * zoom);
+      el.scrollTo({ left: targetX, behavior: 'smooth' });
+    } else {
+      const targetX = Math.max(0, (PAD_X + freedomMinCol * COL_W - 40) * zoom);
       el.scrollTo({ left: targetX, behavior: 'smooth' });
     }
   };
@@ -451,6 +536,11 @@ export function FocusTreePanel({ campaign, onStartFocus, onClose }: FocusTreePan
   const dividerX =
     industrialNodes.length > 0 && politicalNodes.length > 0
       ? PAD_X + (politicalMaxCol + 1) * COL_W - 10
+      : null;
+
+  const freedomDividerX =
+    freedomNodes.length > 0 && industrialNodes.length > 0
+      ? PAD_X + (industrialMaxCol + 1) * COL_W - 10
       : null;
 
   return (
@@ -489,18 +579,34 @@ export function FocusTreePanel({ campaign, onStartFocus, onClose }: FocusTreePan
             <div className="flex items-center border border-[#3B362D] bg-[#121315]">
               <button
                 type="button"
+                data-testid="focus-wing-political"
                 onClick={() => jumpToWing('political')}
                 className="min-h-[30px] cursor-pointer px-2.5 text-[11px] font-medium text-[#D6CFC2] hover:bg-[#232529] hover:text-[#F5D57A]"
               >
-                Ala Politica
+                Politica &amp; Rivendicazioni
               </button>
               <button
                 type="button"
+                data-testid="focus-wing-industrial"
                 onClick={() => jumpToWing('industrial')}
                 className="min-h-[30px] cursor-pointer border-l border-[#3B362D] px-2.5 text-[11px] font-medium text-[#D6CFC2] hover:bg-[#232529] hover:text-[#93C5FD]"
               >
-                Industria · Ricerca · Marina
+                Industria · Forze · Marina
               </button>
+              {freedomNodes.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="focus-wing-freedom"
+                  onClick={() => jumpToWing('freedom')}
+                  className={`min-h-[30px] cursor-pointer border-l border-[#3B362D] px-2.5 text-[11px] font-semibold transition-colors ${
+                    player.puppetOf
+                      ? 'bg-[#132920] text-[#6EE7B7] hover:bg-[#1B3A2D]'
+                      : 'text-[#A7F3D0] hover:bg-[#232529] hover:text-[#6EE7B7]'
+                  }`}
+                >
+                  Libertà &amp; Autonomia
+                </button>
+              )}
             </div>
 
             <div className="flex items-center border border-[#3B362D] bg-[#121315]">
@@ -546,9 +652,9 @@ export function FocusTreePanel({ campaign, onStartFocus, onClose }: FocusTreePan
         </div>
 
         {/* MAIN BODY: Dark Iron Interactive Tree Canvas + Compact Side Inspector */}
-        <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden lg:flex-row">
           {/* Draggable HOI4 Tree Canvas Wrapper */}
-          <div className="relative flex min-h-0 flex-1 flex-col">
+          <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
             <div
               ref={scrollContainerRef}
               onMouseDown={handleMouseDown}
@@ -580,14 +686,22 @@ export function FocusTreePanel({ campaign, onStartFocus, onClose }: FocusTreePan
                   className="pointer-events-none absolute top-2.5 text-[10px] font-semibold uppercase tracking-[0.22em] text-[#8E8473]"
                   style={{ left: PAD_X + 6 }}
                 >
-                  Ala Politica &amp; Ideologia
+                  Ala Politica · Ideologia · Rivendicazioni
                 </div>
                 {industrialNodes.length > 0 && (
                   <div
                     className="pointer-events-none absolute top-2.5 text-[10px] font-semibold uppercase tracking-[0.22em] text-[#7D95AE]"
                     style={{ left: PAD_X + industrialMinCol * COL_W + 6 }}
                   >
-                    Ala Industriale · Ricerca · Militare · Marina
+                    Ala Industriale · Esercito · Ricerca · Marina · Aviazione
+                  </div>
+                )}
+                {freedomNodes.length > 0 && (
+                  <div
+                    className="pointer-events-none absolute top-2.5 text-[10px] font-semibold uppercase tracking-[0.22em] text-[#6EE7B7]"
+                    style={{ left: PAD_X + freedomMinCol * COL_W + 6 }}
+                  >
+                    Ala Libertà · Autonomia &amp; Emancipazione
                   </div>
                 )}
 
@@ -598,7 +712,7 @@ export function FocusTreePanel({ campaign, onStartFocus, onClose }: FocusTreePan
                   className="pointer-events-none absolute inset-0"
                   aria-hidden="true"
                 >
-                  {/* Subtle wing divider */}
+                  {/* Subtle wing dividers */}
                   {dividerX !== null && (
                     <line
                       x1={dividerX}
@@ -606,6 +720,17 @@ export function FocusTreePanel({ campaign, onStartFocus, onClose }: FocusTreePan
                       x2={dividerX}
                       y2={canvasH - 18}
                       stroke="#2B2924"
+                      strokeWidth="1.5"
+                      strokeDasharray="6 6"
+                    />
+                  )}
+                  {freedomDividerX !== null && (
+                    <line
+                      x1={freedomDividerX}
+                      y1={14}
+                      x2={freedomDividerX}
+                      y2={canvasH - 18}
+                      stroke="#233B31"
                       strokeWidth="1.5"
                       strokeDasharray="6 6"
                     />
@@ -823,8 +948,12 @@ export function FocusTreePanel({ campaign, onStartFocus, onClose }: FocusTreePan
                 />
                 <div className="min-w-0">
                   <span className="block font-mono text-[10px] uppercase tracking-[0.14em] text-[#C8A86B]">
-                    {selectedNode.category === 'political' ? 'Ala Politica' : 'Ala Industriale'} ·{' '}
-                    {selectedNode.branchLabel}
+                    {selectedNode.category === 'political'
+                      ? 'Ala Politica'
+                      : selectedNode.category === 'freedom'
+                        ? 'Ala Libertà & Autonomia'
+                        : 'Ala Industriale'}{' '}
+                    · {selectedNode.branchLabel}
                   </span>
                   <h3 className="mt-0.5 font-serif text-lg font-semibold leading-snug text-[#F5EFE4]">
                     {selectedNode.title}
@@ -957,6 +1086,11 @@ export function FocusTreePanel({ campaign, onStartFocus, onClose }: FocusTreePan
                       +{Math.round(selectedNode.effects.militaryAttackBonus * 100)}% Attacco Militare
                     </li>
                   ) : null}
+                  {selectedNode.effects.militaryDefenseBonus ? (
+                    <li className="text-[#7DD3FC]">
+                      +{Math.round(selectedNode.effects.militaryDefenseBonus * 100)}% Difesa Militare
+                    </li>
+                  ) : null}
                   {selectedNode.effects.justificationSpeedBonus ? (
                     <li className="text-[#FDE68A]">
                       -{Math.round(selectedNode.effects.justificationSpeedBonus * 100)}% Giorni Giustificazione
@@ -980,6 +1114,32 @@ export function FocusTreePanel({ campaign, onStartFocus, onClose }: FocusTreePan
                   {selectedNode.effects.navalAttackBonus ? (
                     <li className="text-[#7DD3FC]">
                       +{Math.round(selectedNode.effects.navalAttackBonus * 100)}% Potenza Navale
+                    </li>
+                  ) : null}
+                  {selectedNode.effects.autonomyDelta ? (
+                    <li className="font-semibold text-[#6EE7B7]">
+                      {selectedNode.effects.autonomyDelta > 0 ? '+' : ''}
+                      {selectedNode.effects.autonomyDelta} Autonomia Nazionale (Stato Fantoccio)
+                    </li>
+                  ) : null}
+                  {selectedNode.effects.declareIndependence ? (
+                    <li className="font-semibold text-[#34D399]">
+                      Proclama l’Indipendenza Sovrana (scioglie lo Stato Fantoccio)
+                    </li>
+                  ) : null}
+                  {selectedNode.effects.grantHistoricalClaims ? (
+                    <li className="font-semibold text-[#F59E0B]">
+                      Attiva Rivendicazioni Territoriali Storiche su regioni contese
+                    </li>
+                  ) : null}
+                  {selectedNode.effects.grantBorderClaimsCount ? (
+                    <li className="font-semibold text-[#F59E0B]">
+                      Genera +{selectedNode.effects.grantBorderClaimsCount} Rivendicazioni su settori regionali di confine
+                    </li>
+                  ) : null}
+                  {selectedNode.effects.puppetLoyaltyBonus ? (
+                    <li className="text-[#7DD3FC]">
+                      -{selectedNode.effects.puppetLoyaltyBonus} Autonomia su tutti i tuoi Stati Fantoccio
                     </li>
                   ) : null}
                 </ul>
