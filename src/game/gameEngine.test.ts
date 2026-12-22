@@ -2,6 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ALL_STATES } from '../data/allStates';
 import {
+  computeTerritoryLabelFromPath,
+  computeTerritoryLabelFromProvinces,
+  splitCartographicLabel,
+} from './territoryLabels';
+import { getLeaderPortraitPath } from './leaderPortraits';
+import {
   adoptSubIdeology,
   advanceCampaignDay,
   buildNavalShips,
@@ -1719,6 +1725,22 @@ test('playable interactive tutorial campaign configures Casus Belli and advances
   progress = evaluateTutorialProgress(tut, nextSignals);
   assert.equal(progress.completedCount, 5);
   assert.equal(progress.activeStep?.id, 'tut_conquer');
+
+  // Every tutorial step must provide schematized where/how/why guidance and a valid spotlight selector
+  for (const step of progress.steps) {
+    assert.ok(step.whereLabel.trim().length > 8, `Step ${step.id} must specify where to click`);
+    assert.ok(step.buttonName.trim().length > 2, `Step ${step.id} must specify target button name`);
+    assert.ok(step.howSteps.length >= 2, `Step ${step.id} must have at least 2 numbered micro-steps`);
+    assert.ok(step.whyItMatters.trim().length > 20, `Step ${step.id} must explain why to press it`);
+    assert.ok(step.targetSelector.trim().length > 4, `Step ${step.id} must specify a spotlight CSS selector`);
+  }
+  const terrainStep = progress.steps.find((s) => s.id === 'tut_terrain');
+  assert.ok(terrainStep, 'Terrain step must exist');
+  assert.ok(
+    terrainStep!.whereLabel.toLowerCase().includes('basso a destra'),
+    'Terrain step must accurately point to the bottom-right map lens dock'
+  );
+  assert.equal(terrainStep!.targetSelector, '[data-testid="lens-btn-terrain"]');
 });
 
 test('non-world geographic theaters use conformal Web Mercator (0% local stretching) with exact lon/lat round-trip', () => {
@@ -2419,6 +2441,53 @@ test('large countries are deeply subdivided into finer organic tiles with no gia
       assert.equal(total, 100, `Nation ${slug} territoryValuePct must sum to exact 100 (got ${total})`);
     }
   }
+});
+
+test('territory-spanning nation labels scale across full landmasses and leader portraits resolve for major powers', () => {
+  const ww2 = createNewCampaign(ALL_STATES, 'ww2', 'italia', 'world', 'normale');
+  const ussrProvs = Object.values(ww2.provinces).filter((p) => p.ownerSlug === 'russia');
+  const itProvs = Object.values(ww2.provinces).filter((p) => p.ownerSlug === 'italia');
+  const belProvs = Object.values(ww2.provinces).filter((p) => p.ownerSlug === 'belgio');
+
+  const ussrLabel = computeTerritoryLabelFromProvinces('Unione Sovietica', ussrProvs);
+  const itLabel = computeTerritoryLabelFromProvinces("Regno d'Italia", itProvs);
+  const belLabel = computeTerritoryLabelFromProvinces('Belgio', belProvs);
+
+  assert.ok(
+    ussrLabel.spanWidth > itLabel.spanWidth * 3,
+    `USSR label spanWidth (${ussrLabel.spanWidth}) must sweep much wider than Italy (${itLabel.spanWidth})`
+  );
+  assert.ok(
+    ussrLabel.fontSize > belLabel.fontSize * 2,
+    `USSR label fontSize (${ussrLabel.fontSize}) must be significantly larger than Belgium (${belLabel.fontSize})`
+  );
+
+  const rectPlacement = computeTerritoryLabelFromPath(
+    'Unione Sovietica',
+    'M 100 100 L 420 100 L 420 210 L 100 210 Z',
+    [260, 155]
+  );
+  assert.ok(Math.abs(rectPlacement.cx - 260) < 2);
+  assert.ok(Math.abs(rectPlacement.cy - 155) < 2);
+  assert.ok(rectPlacement.spanWidth > 220);
+
+  const wrapped = splitCartographicLabel('Africa Coloniale Britannica', 60, 50);
+  assert.equal(wrapped.length, 2);
+
+  for (const slug of ['francia', 'stati-uniti', 'regno-unito', 'germania', 'italia', 'giappone', 'russia']) {
+    assert.ok(getLeaderPortraitPath(slug, 'ww2'), `Missing WW2 portrait for ${slug}`);
+  }
+  for (const slug of ['francia', 'stati-uniti', 'regno-unito', 'germania', 'italia', 'austria', 'russia']) {
+    assert.ok(getLeaderPortraitPath(slug, 'ww1'), `Missing WW1 portrait for ${slug}`);
+  }
+  for (const slug of ['stati-uniti', 'cina', 'russia', 'regno-unito', 'francia', 'germania', 'italia']) {
+    assert.ok(getLeaderPortraitPath(slug, 'modern'), `Missing Modern portrait for ${slug}`);
+  }
+  assert.equal(
+    getLeaderPortraitPath('africa-francese', 'ww2', 'francia'),
+    './assets/leaders/ww2_francia.jpg',
+    'Colonial puppet must fall back to sovereign portrait'
+  );
 });
 
 

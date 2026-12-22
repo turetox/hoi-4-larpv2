@@ -20,6 +20,21 @@ export interface TutorialMissionStep {
   id: string;
   stepNumber: number;
   title: string;
+  /** Exact screen area and control label telling the player WHERE to click */
+  whereLabel: string;
+  /** Short exact button label highlighted on screen */
+  buttonName: string;
+  /** Concise numbered micro-steps (1 -> 2 -> 3) */
+  howSteps: string[];
+  /** Clear strategic cause-and-effect explaining WHY the player clicks this */
+  whyItMatters: string;
+  /** CSS selector for the live visual TutorialSpotlight on the main HUD/map */
+  targetSelector: string;
+  /** Optional CSS selector highlighted once the relevant panel/drawer is open */
+  inDrawerSelector?: string;
+  /** Compact 1-line guidance shown while a drawer or diplomacy sheet is open */
+  drawerCoach?: string;
+  /** Backward-compatible summary fields */
   instruction: string;
   hint: string;
   actionLabel: string;
@@ -112,18 +127,44 @@ export function evaluateTutorialProgress(
     {
       id: 'tut_focus',
       title: 'Avvia il tuo primo Focus Nazionale',
+      whereLabel: 'Barra Comandi in alto → pulsante «Focus Tree»',
+      buttonName: 'Focus Tree',
+      howSteps: [
+        'Premi «Focus Tree» nella barra comandi in alto (evidenziato in oro).',
+        'Clicca un nodo illuminato (es. Direttiva Politica o Piano Industriale).',
+        'Premi «Avvia Focus» in basso a destra (oppure fai doppio clic sul nodo).',
+      ],
+      whyItMatters:
+        'Un Focus attivo lavora gratis ogni giorno: ti regala fabbriche, slot ricerca, navi e nuove svolte politiche senza spendere subito risorse.',
+      targetSelector: '[data-testid="hud-drawer-focus"]',
+      inDrawerSelector: '[data-testid="start-focus-btn"], [data-testid^="focus-node-"]',
+      drawerCoach:
+        'Dentro Albero Focus: clicca un nodo con medaglione illuminato e premi «Avvia Focus» in basso a destra.',
       instruction:
-        'Apri l’Albero Focus, clicca un nodo con medaglione illuminato (es. Direttiva Politica o Piano Industriale) e premi Avvia Focus (o fai doppio clic).',
-      hint: 'I focus sbloccano fabbriche, navi, slot ricerca e ideologie.',
-      actionLabel: 'Apri Albero Focus',
+        'Apri «Focus Tree» in alto, clicca un nodo illuminato e premi «Avvia Focus».',
+      hint: 'I focus sbloccano fabbriche, navi, slot ricerca e svolte politiche.',
+      actionLabel: 'Apri Focus Tree',
       actionType: 'open_focus',
       completed: hasFocus || skipped.has('tut_focus'),
     },
     {
       id: 'tut_research',
       title: 'Avvia una Ricerca Tecnologica',
+      whereLabel: 'Barra Comandi in alto → pulsante «Ricerca»',
+      buttonName: 'Ricerca',
+      howSteps: [
+        'Premi «Ricerca» nella barra comandi in alto (subito accanto a Focus Tree).',
+        'Clicca uno «Slot Ricerca Libero» nel pannello a sinistra.',
+        'Scegli una tecnologia (es. Fanteria o Industria) e premi «Avvia Ricerca».',
+      ],
+      whyItMatters:
+        'Gli slot vuoti sprecano giorni preziosi: la ricerca aumenta in modo permanente Attacco, Difesa, Velocità e produzione industriale.',
+      targetSelector: '[data-testid="hud-drawer-research"]',
+      inDrawerSelector: '[data-testid="research-slot-free-0"], [data-testid="start-selected-research-btn"]',
+      drawerCoach:
+        'Dentro Ricerca: clicca uno Slot Libero a sinistra, poi scegli una tecnologia e premi «Avvia Ricerca».',
       instruction:
-        'Apri Ricerca e assegna almeno una tecnologia militare o industriale a uno slot libero.',
+        'Apri «Ricerca» in alto, clicca uno slot libero e avvia una tecnologia militare o industriale.',
       hint: 'La ricerca potenzia attacco, difesa e velocità delle tue armate.',
       actionLabel: 'Apri Ricerca',
       actionType: 'open_research',
@@ -132,19 +173,42 @@ export function evaluateTutorialProgress(
     {
       id: 'tut_move_army',
       title: 'Muovi un’Armata sulla Mappa',
+      whereLabel: 'Barra Armate in basso a sinistra → pulsante «1ª»',
+      buttonName: '1ª Armata',
+      howSteps: [
+        'Premi «1ª» (o «Tutte») nella barra Armate in basso a sinistra.',
+        'Sposta il cursore su una tua provincia vicina al confine per vedere i giorni di marcia.',
+        'Fai clic sinistro (o Tasto Destro) su quella provincia per ordinare la marcia.',
+      ],
+      whyItMatters:
+        'Posizionare le divisioni sul confine prima di una guerra ti permette di invadere subito e difendere le città strategiche.',
+      targetSelector: '[data-testid="roster-army-0"], [data-testid="select-all-armies-btn"]',
+      drawerCoach:
+        'Armata selezionata: fai clic sinistro o Tasto Destro su una provincia sulla mappa per farla marciare.',
       instruction:
-        'Seleziona una tua armata dalla barra in basso (o cliccala sulla mappa), poi clicca o fai tasto destro su una provincia per farla marciare.',
-      hint: 'Puoi anche premere "Tutte" per muovere tutte le armate insieme con un solo clic!',
+        'Premi «1ª» nella barra Armate in basso a sinistra, poi clicca una provincia sulla mappa per tracciare la marcia.',
+      hint: 'Puoi premere «Tutte» per muovere insieme tutte le tue armate con un solo clic.',
       actionLabel: 'Seleziona 1ª Armata',
       actionType: 'select_army',
       completed: hasMovedArmy || skipped.has('tut_move_army'),
     },
     {
       id: 'tut_terrain',
-      title: 'Studia il Terreno e i Bonus/Malus',
+      title: 'Controlla i Bonus/Malus del Terreno',
+      whereLabel: 'Barra Lenti Mappa in basso a destra → pulsante «Terreno»',
+      buttonName: 'Terreno',
+      howSteps: [
+        'Premi «Terreno» nella barra lenti in basso a destra (evidenziata in oro).',
+        'Passa il mouse su una montagna e su una pianura per leggere i modificatori.',
+      ],
+      whyItMatters:
+        'Attaccare in Montagna ti penalizza (-30% Attacco, +42% Difesa nemica), mentre in Pianura ottieni +10% Attacco e marce più veloci.',
+      targetSelector: '[data-testid="lens-btn-terrain"]',
+      drawerCoach:
+        'Passa il mouse sulle province colorate per confrontare Montagna, Pianura, Foresta e Città.',
       instruction:
-        'Attiva la lente mappa "Terreno" in alto a sinistra e passa il mouse sulle province per vedere i bonus e malus di Montagne, Pianure, Foreste e Città.',
-      hint: 'Attaccare in Montagna dà -30% Attacco e +42% Difesa al nemico; in Pianura hai +10% Attacco e marce rapide!',
+        'Premi «Terreno» nella barra in basso a destra e passa il mouse sulle province per leggere i bonus/malus.',
+      hint: 'Evita assalti frontali in Montagna: sfonda in Pianura per accerchiare il nemico.',
       actionLabel: 'Attiva Lente Terreno',
       actionType: 'enable_terrain_lens',
       completed: hasCheckedTerrain || skipped.has('tut_terrain'),
@@ -152,19 +216,43 @@ export function evaluateTutorialProgress(
     {
       id: 'tut_war',
       title: `Dichiara Guerra o Invia Ultimatum a ${targetName}`,
-      instruction: `Hai già un Casus Belli pronto su ${targetName}! Apri la sua scheda diplomatica e premi Dichiara Guerra (oppure invia un Ultimatum).`,
-      hint: 'Puoi cliccare qualsiasi Stato sulla mappa per gestirne la diplomazia.',
+      whereLabel: `Sulla mappa → clicca ${targetName} (oppure premi il pulsante qui sotto)`,
+      buttonName: `Diplomazia (${targetName})`,
+      howSteps: [
+        `Clicca ${targetName} sulla mappa (oppure premi «Apri Diplomazia» qui sotto).`,
+        'Nella scheda diplomatica a destra hai già un Casus Belli pronto.',
+        'Premi il pulsante rosso «Dichiara Guerra» (oppure «Invia Ultimatum»).',
+      ],
+      whyItMatters:
+        'Senza una dichiarazione di guerra o un ultimatum accettato le tue truppe non possono conquistare province straniere.',
+      targetSelector: '[data-testid="tutorial-step-action-btn"]',
+      inDrawerSelector: '[data-testid="diplomacy-declare-war-btn"]',
+      drawerCoach: `Scheda ${targetName} aperta: scorri a destra e premi «Dichiara Guerra» (hai già il Casus Belli pronto!).`,
+      instruction: `Apri la scheda di ${targetName} e premi «Dichiara Guerra» (Casus Belli già pronto) oppure invia un Ultimatum.`,
+      hint: 'Cliccando qualsiasi Stato estero sulla mappa apri sempre la sua scheda diplomatica.',
       actionLabel: `Apri Diplomazia (${targetName})`,
       actionType: 'open_diplomacy_target',
       completed: hasWarOrDiplomacy || skipped.has('tut_war'),
     },
     {
       id: 'tut_conquer',
-      title: 'Conquista una Provincia Nemica',
+      title: 'Avvia il Tempo e Conquista una Provincia',
+      whereLabel: 'Barra Armate in basso a sinistra → «Avanza» + Barra Tempo in alto a destra',
+      buttonName: 'Avanza Fronte',
+      howSteps: [
+        'Premi «Avanza» nella barra Armate in basso a sinistra (o clicca una provincia nemica).',
+        'Togli la pausa in alto a destra premendo Play / 2x (oppure tasto Spazio).',
+        'Attendi che le tue divisioni occupino la prima provincia avversaria.',
+      ],
+      whyItMatters:
+        'Occupare le province nemiche alza il punteggio di guerra fino alla capitolazione e apre la Conferenza di Pace per annettere i territori.',
+      targetSelector: '[data-testid="auto-advance-armies-btn"]',
+      drawerCoach:
+        'Togli la pausa (Spazio o 2x in alto a destra) e osserva le armate occupare il territorio nemico.',
       instruction:
-        'Avvia il tempo (Spazio o 2x/3x) e manda le tue armate oltre il confine nemico (o usa "Avanza Fronte" / Sbarco Navale) per occupare la prima provincia!',
-      hint: 'Quando il nemico capitola si aprirà la Conferenza di Pace per annettere i territori.',
-      actionLabel: 'Avanza tutte le Armate',
+        'Premi «Avanza» in basso a sinistra e avvia il tempo (Spazio o 2x in alto a destra) per conquistare la prima provincia nemica.',
+      hint: 'Quando il nemico capitola si apre la Conferenza di Pace per annettere i territori.',
+      actionLabel: 'Avanza Armate + Avvia Tempo',
       actionType: 'advance_front',
       completed: hasConquestOrNaval || skipped.has('tut_conquer'),
     },
@@ -231,8 +319,8 @@ export function configureTutorialCampaign(
         day: 0,
         dateLabel: '1 Gen 1936',
         tone: 'info',
-        title: 'Campagna Tutorial Interattiva avviata',
-        detail: `Segui gli obiettivi guidati in alto a sinistra per imparare Focus, Ricerca, movimento truppe, bonus del Terreno e guerra contro ${targetName}.`,
+        title: 'Campagna Tutorial Guidata avviata',
+        detail: `Segui il riquadro oro e la scheda passo-passo a sinistra: ti indicherà esattamente dove premere e perché per Focus, Ricerca, Armate, Terreno e guerra contro ${targetName}.`,
       },
       ...baseCampaign.events,
     ],

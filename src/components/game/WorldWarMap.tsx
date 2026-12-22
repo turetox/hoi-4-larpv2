@@ -36,6 +36,10 @@ import {
 } from '../../game/territorialClaims';
 import { formatContinentsSummary } from '../../game/customScenario';
 import { GRAPHICS_QUALITY_SPECS, GraphicsQuality } from '../../game/gameSettings';
+import {
+  computeTerritoryLabelFromProvinces,
+  TerritoryLabelPlacement,
+} from '../../game/territoryLabels';
 import { NationFlag } from './NationFlag';
 import {
   ActiveClaimMeta,
@@ -545,7 +549,13 @@ export function WorldWarMap({
   const totalNationsCount = useMemo(() => Object.keys(campaign.nations).length, [campaign.nations]);
 
   const nationLabelAnchors = useMemo(() => {
-    const anchors: { nation: NationRuntimeState; x: number; y: number; provCount: number }[] = [];
+    const anchors: {
+      nation: NationRuntimeState;
+      x: number;
+      y: number;
+      provCount: number;
+      placement: TerritoryLabelPlacement;
+    }[] = [];
     const byOwner: Record<string, ProvinceTile[]> = {};
     for (const p of provincesList) {
       if (!byOwner[p.ownerSlug]) byOwner[p.ownerSlug] = [];
@@ -554,12 +564,13 @@ export function WorldWarMap({
     for (const [slug, provs] of Object.entries(byOwner)) {
       const nation = campaign.nations[slug];
       if (!nation || nation.annexedBy) continue;
-      const cap = provs.find((p) => p.isCapital) ?? provs[0];
+      const placement = computeTerritoryLabelFromProvinces(nation.name, provs);
       anchors.push({
         nation,
-        x: cap.center[0],
-        y: cap.center[1],
+        x: placement.cx,
+        y: placement.cy,
         provCount: provs.length,
+        placement,
       });
     }
     return anchors;
@@ -1439,10 +1450,17 @@ export function WorldWarMap({
           })}
         </g>
 
-        {/* LAYER 3: Viewport-Culled Nation Labels & Authentic Real City Markers */}
+        {/* LAYER 3: HOI4 Territory-Spanning Nation Names & Authentic Real City Markers */}
         <g style={{ pointerEvents: 'none' }}>
-          {nationLabelAnchors.map(({ nation, x, y, provCount }) => {
-            if (x < minOverlayX || x > maxOverlayX || y < minOverlayY || y > maxOverlayY) {
+          {nationLabelAnchors.map(({ nation, x, y, provCount, placement }) => {
+            const padX = placement.spanWidth * 0.65;
+            const padY = placement.spanHeight * 0.65;
+            if (
+              x + padX < minOverlayX ||
+              x - padX > maxOverlayX ||
+              y + padY < minOverlayY ||
+              y - padY > maxOverlayY
+            ) {
               return null;
             }
             const isPlayer = nation.slug === player.slug;
@@ -1451,55 +1469,61 @@ export function WorldWarMap({
             const isMicrostate =
               MICROSTATE_SLUGS.has(nation.slug) || (nation.powerScore < 20 && provCount === 1);
 
-            const isWideEurasia = campaign.theater === 'europa_eurasia';
+            const screenFontPx = placement.fontSize * zoomScale;
             const showLabel = isMicrostate
-              ? isPlayer || isSelected || isWarEnemy || effectiveZoom >= 12
-              : isWideEurasia && zoomScale < 1.45
-                ? isPlayer ||
-                  isSelected ||
-                  isWarEnemy ||
-                  provCount >= 3 ||
-                  nation.powerScore >= 52
-                : isPlayer ||
-                  isSelected ||
-                  isWarEnemy ||
-                  isRegionalTheater ||
-                  effectiveZoom >= 4.2 ||
-                  (effectiveZoom >= 2.2 && (nation.powerScore >= 40 || provCount >= 2)) ||
-                  (effectiveZoom < 2.2 && (nation.powerScore >= 62 || provCount >= 4));
+              ? isPlayer || isSelected || isWarEnemy || effectiveZoom >= 10
+              : isPlayer || isSelected || isWarEnemy || screenFontPx >= 5.2;
 
             if (!showLabel) return null;
-            const fontSize =
-              (isWideEurasia && zoomScale < 1.6
-                ? isPlayer || nation.powerScore >= 65
-                  ? 8.8
-                  : 7.0
-                : isRegionalTheater
-                  ? isPlayer || nation.powerScore >= 65
-                    ? 11
-                    : 9
-                  : isPlayer || nation.powerScore >= 75
-                    ? 9.5
-                    : 7.6) / Math.pow(zoomScale, 0.62);
+
+            const effectiveFontSize =
+              isPlayer || isSelected
+                ? Math.max(placement.fontSize, 4.6 / Math.pow(zoomScale, 0.65))
+                : placement.fontSize;
+            const lineHeight = effectiveFontSize * 1.12;
+            const totalH = lineHeight * (placement.lines.length - 1);
+            // Gently soften grand territory watermark when zoomed super close so cities/armies stay crisp
+            const labelOpacity =
+              zoomScale > 4.5
+                ? Math.max(0.36, 0.88 - (zoomScale - 4.5) * 0.08)
+                : isPlayer || isSelected
+                  ? 0.94
+                  : 0.84;
 
             return (
-              <text
+              <g
                 key={`lbl_${nation.slug}`}
-                x={x}
-                y={y - (isWideEurasia && zoomScale < 1.6 ? 7.8 : isRegionalTheater ? 10.5 : 9.2) / Math.pow(zoomScale, 0.65)}
-                textAnchor="middle"
-                fill={isPlayer ? '#FFF4CC' : isWarEnemy ? '#FECACA' : '#E8EEF5'}
-                fontSize={fontSize}
-                fontWeight={isPlayer || isSelected || nation.powerScore >= 70 ? 700 : 500}
-                letterSpacing={0.3 / Math.pow(zoomScale, 0.5)}
-                style={{
-                  paintOrder: 'stroke',
-                  stroke: '#07111C',
-                  strokeWidth: 2.2 / Math.pow(zoomScale, 0.62),
-                }}
+                data-testid={`territory-label-${nation.slug}`}
+                transform={
+                  Math.abs(placement.angleDeg) > 1.5
+                    ? `translate(${x} ${y}) rotate(${placement.angleDeg.toFixed(1)})`
+                    : `translate(${x} ${y})`
+                }
+                opacity={labelOpacity}
               >
-                {nation.name}
-              </text>
+                {placement.lines.map((lineText, idx) => (
+                  <text
+                    key={idx}
+                    x={0}
+                    y={-totalH * 0.5 + idx * lineHeight}
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    fill={isPlayer ? '#FDE68A' : isWarEnemy ? '#FECACA' : '#F2EEE2'}
+                    fontFamily='Georgia, "Times New Roman", serif'
+                    fontSize={effectiveFontSize}
+                    fontWeight={700}
+                    letterSpacing={placement.letterSpacing}
+                    style={{
+                      paintOrder: 'stroke',
+                      stroke: '#07111C',
+                      strokeWidth: Math.max(effectiveFontSize * 0.14, 1.35 / Math.pow(zoomScale, 0.6)),
+                      strokeLinejoin: 'round',
+                    }}
+                  >
+                    {lineText}
+                  </text>
+                ))}
+              </g>
             );
           })}
 

@@ -41,6 +41,7 @@ import {
 } from '../../game/puppetSystem';
 import { getTerritorialPositioning } from '../../game/worldGeoData';
 import { getSubIdeologySpec, MACRO_GROUP_META } from '../../game/ideologySystem';
+import { LeaderPortrait } from './LeaderPortrait';
 import { NationFlag } from './NationFlag';
 
 interface DiplomacyInspectorProps {
@@ -126,24 +127,31 @@ export function DiplomacyInspector({
       {/* Header */}
       <div className="flex items-start justify-between gap-3 border-b border-[#243447] p-4">
         <div className="flex min-w-0 items-start gap-2.5">
-          <NationFlag
-            flag={target.customFlag}
+          <LeaderPortrait
             slug={target.slug}
-            isoCode={target.isoCode}
             era={campaign.era}
-            size="md"
-            title={target.name}
-            className="mt-1"
+            leaderName={target.leaderName}
+            ideologyColor={getSubIdeologySpec(target.subIdeology).color}
+            overlordSlug={target.puppetOf}
+            size="compact"
           />
           <div className="min-w-0">
             <div className="flex items-center gap-2 text-[11px] text-[#94A5B8]">
+              <NationFlag
+                flag={target.customFlag}
+                slug={target.slug}
+                isoCode={target.isoCode}
+                era={campaign.era}
+                size="xs"
+                title={target.name}
+              />
               <span>{target.isoCode}</span>
               <span aria-hidden="true">·</span>
               <span>{REGION_LABELS[target.region]}</span>
               <span aria-hidden="true">·</span>
               <span>{POWER_TIER_LABELS[target.powerTier]}</span>
             </div>
-            <h2 className="mt-0.5 truncate font-serif text-2xl font-semibold text-[#F6F3EC]">
+            <h2 className="mt-0.5 truncate font-serif text-xl font-semibold text-[#F6F3EC]">
               {target.name}
             </h2>
             <p className="truncate text-xs text-[#A8B6C6]">
@@ -722,6 +730,7 @@ export function DiplomacyInspector({
               ) : canDeclareNow ? (
                 <button
                   type="button"
+                  data-testid="diplomacy-declare-war-btn"
                   onClick={() => onDeclareWar(target.slug)}
                   className="min-h-[42px] w-full cursor-pointer border border-[#F87171] bg-[#B91C1C] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#DC2626]"
                 >

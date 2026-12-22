@@ -101,11 +101,15 @@ import { IdeologyStoryModal, StoryChronicleDrawer } from './IdeologyStoryModal';
 import { MainMenuScreen } from './MainMenuScreen';
 import { NavalOperationsPanel } from './NavalOperationsPanel';
 import { PeaceConferenceModal } from './PeaceConferenceModal';
-import { PlayableTutorialBanner } from './PlayableTutorialBanner';
+import {
+  InDrawerTutorialCoach,
+  PlayableTutorialBanner,
+} from './PlayableTutorialBanner';
 import { PoliticsManpowerPanel } from './PoliticsManpowerPanel';
 import { ResearchPanel } from './ResearchPanel';
 import { LoadGameModal, SettingsModal } from './SettingsAndSavesModals';
 import { TutorialOverlay } from './TutorialOverlay';
+import { TutorialSpotlight } from './TutorialSpotlight';
 import { ActiveGameDrawer, WarRoomHud } from './WarRoomHud';
 import { WorldWarMap } from './WorldWarMap';
 
@@ -135,6 +139,7 @@ export function GrandStrategyGame({ allStates, onOpenAtlas }: GrandStrategyGameP
   const [highlightedEmpireId, setHighlightedEmpireId] = useState<string | null>(null);
   const [navalTargetNationSlug, setNavalTargetNationSlug] = useState<string | null>(null);
   const [isTutorialOpen, setIsTutorialOpen] = useState(false);
+  const [tutorialSpotlightEnabled, setTutorialSpotlightEnabled] = useState(true);
   const [tutorialSignals, setTutorialSignals] = useState<TutorialUiSignals>({
     armyMovedByPlayer: false,
     terrainLensVisited: false,
@@ -617,7 +622,26 @@ export function GrandStrategyGame({ allStates, onOpenAtlas }: GrandStrategyGameP
             soundFx.click();
             setTitleView('main_menu');
           }}
+          onOpenLoadGame={() => {
+            soundFx.click();
+            setIsLoadModalOpen(true);
+          }}
+          onOpenSettings={() => {
+            soundFx.click();
+            setIsSettingsOpen(true);
+          }}
         />
+        {isLoadModalOpen && (
+          <LoadGameModal
+            saveSlots={saveSlots}
+            onLoadSlot={handleLoadSlot}
+            onDeleteSlot={handleDeleteSlot}
+            onClose={() => {
+              soundFx.click();
+              setIsLoadModalOpen(false);
+            }}
+          />
+        )}
         {isSettingsOpen && (
           <SettingsModal
             settings={settings}
@@ -742,9 +766,14 @@ export function GrandStrategyGame({ allStates, onOpenAtlas }: GrandStrategyGameP
 
           {/* LIVE INTERACTIVE PLAYABLE TUTORIAL TRACKER (Top-Left Floating Briefing) */}
           {tutorialProgress && !activeDrawer && (
-            <div className="pointer-events-none absolute top-3 left-3 z-20">
+            <div className="pointer-events-none absolute top-10 left-3 z-20">
               <PlayableTutorialBanner
                 progress={tutorialProgress}
+                spotlightEnabled={tutorialSpotlightEnabled}
+                onToggleSpotlight={() => {
+                  soundFx.click();
+                  setTutorialSpotlightEnabled((v) => !v);
+                }}
                 onTriggerAction={(action: TutorialMissionAction) => {
                   soundFx.click();
                   if (action === 'open_focus') {
@@ -794,6 +823,45 @@ export function GrandStrategyGame({ allStates, onOpenAtlas }: GrandStrategyGameP
                 }}
               />
             </div>
+          )}
+
+          {/* IN-DRAWER TUTORIAL COACH RIBBON (keeps guidance visible while Focus/Research drawer is open) */}
+          {tutorialProgress && activeDrawer && tutorialProgress.activeStep && (
+            <InDrawerTutorialCoach
+              step={tutorialProgress.activeStep}
+              totalCount={tutorialProgress.totalCount}
+              onSkipStep={(stepId) => {
+                soundFx.click();
+                setTutorialSignals((prev) => ({
+                  ...prev,
+                  skippedStepIds: prev.skippedStepIds.includes(stepId)
+                    ? prev.skippedStepIds
+                    : [...prev.skippedStepIds, stepId],
+                }));
+              }}
+            />
+          )}
+
+          {/* LIVE VISUAL TUTORIAL SPOTLIGHT (points directly at the exact button to press!) */}
+          {tutorialProgress?.activeStep && !isTutorialOpen && campaign.phase === 'playing' && (
+            <TutorialSpotlight
+              enabled={tutorialSpotlightEnabled}
+              selector={
+                activeDrawer === 'focus' && tutorialProgress.activeStep.id === 'tut_focus'
+                  ? tutorialProgress.activeStep.inDrawerSelector ?? null
+                  : activeDrawer === 'research' && tutorialProgress.activeStep.id === 'tut_research'
+                    ? tutorialProgress.activeStep.inDrawerSelector ?? null
+                    : !activeDrawer &&
+                        selectedMapNation &&
+                        selectedMapNation !== campaign.playerSlug &&
+                        tutorialProgress.activeStep.id === 'tut_war'
+                      ? tutorialProgress.activeStep.inDrawerSelector ?? tutorialProgress.activeStep.targetSelector
+                      : !activeDrawer
+                        ? tutorialProgress.activeStep.targetSelector
+                        : null
+              }
+              label={tutorialProgress.activeStep.buttonName}
+            />
           )}
 
           {/* FULL-SCREEN HOI4 FOCUS TREE MODAL */}
