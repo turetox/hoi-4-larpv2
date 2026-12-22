@@ -84,7 +84,6 @@ import {
   buildSaveSlotFromCampaign,
   GameSettings,
   GraphicsQuality,
-  LEGACY_CAMPAIGN_STORAGE_KEY,
   loadAllSaveSlots,
   loadGameSettings,
   persistAllSaveSlots,
@@ -257,23 +256,40 @@ export function GrandStrategyGame({ allStates, onOpenAtlas }: GrandStrategyGameP
     }
   }, [campaign, handleStartCampaign, handleStartTutorialCampaign]);
 
-  // Persist active campaign automatically into the autosave slot every 3 days or on pause
+  // Persist active campaign asynchronously during browser idle time every 30 in-game days or on pause/end
+  const lastAutosavedKeyRef = useRef<string>('');
   useEffect(() => {
     if (!campaign) return;
-    if (campaign.dayIndex % 3 === 0 || campaign.phase !== 'playing') {
-      const autoSlot = buildSaveSlotFromCampaign(campaign, { isAutoSave: true });
+    const shouldSave =
+      (campaign.dayIndex > 0 && campaign.dayIndex % 30 === 0) || campaign.phase !== 'playing';
+    if (!shouldSave) return;
+    const saveKey = `${campaign.id}:${campaign.dayIndex}:${campaign.phase}`;
+    if (lastAutosavedKeyRef.current === saveKey) return;
+    lastAutosavedKeyRef.current = saveKey;
+
+    const snapshot = campaign;
+    const runSave = () => {
+      const autoSlot = buildSaveSlotFromCampaign(snapshot, { isAutoSave: true });
       setSaveSlots((prev) => {
         const next = upsertSaveSlotInList(prev, autoSlot);
         persistAllSaveSlots(next);
         return next;
       });
-      try {
-        window.localStorage.setItem(LEGACY_CAMPAIGN_STORAGE_KEY, JSON.stringify(campaign));
-      } catch {
-        // Ignore storage quota issues
-      }
+    };
+
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const idleId = win.requestIdleCallback(runSave, { timeout: 1500 });
+      return () => {
+        win.cancelIdleCallback?.(idleId);
+      };
     }
-  }, [campaign]);
+    const timerId = window.setTimeout(runSave, 120);
+    return () => window.clearTimeout(timerId);
+  }, [campaign?.id, campaign?.dayIndex, campaign?.phase]);
 
   // Sound feedback when major campaign events arrive
   useEffect(() => {
@@ -336,22 +352,46 @@ export function GrandStrategyGame({ allStates, onOpenAtlas }: GrandStrategyGameP
     isTutorialOpen,
   ]);
 
-  // Global keyboard shortcuts (Title Enter/Space, Playing Space/Esc/M/1/2/3/5)
+  // Global keyboard shortcuts (single stable listener backed by ref — zero re-binds on daily ticks!)
+  const keyStateRef = useRef({
+    campaign,
+    titleView,
+    isCustomEditorOpen,
+    isSettingsOpen,
+    isLoadModalOpen,
+    isTutorialOpen,
+    activeDrawer,
+    selectedArmyIds,
+    handleStartCampaign,
+  });
+  keyStateRef.current = {
+    campaign,
+    titleView,
+    isCustomEditorOpen,
+    isSettingsOpen,
+    isLoadModalOpen,
+    isTutorialOpen,
+    activeDrawer,
+    selectedArmyIds,
+    handleStartCampaign,
+  };
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
       if (isTyping) return;
 
-      if (!campaign) {
-        if (isCustomEditorOpen || isSettingsOpen || isLoadModalOpen) return;
+      const s = keyStateRef.current;
+      if (!s.campaign) {
+        if (s.isCustomEditorOpen || s.isSettingsOpen || s.isLoadModalOpen) return;
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
-          if (titleView === 'main_menu') {
+          if (s.titleView === 'main_menu') {
             soundFx.click();
             setTitleView('new_game');
           } else {
-            handleStartCampaign();
+            s.handleStartCampaign();
           }
         }
         return;
@@ -359,18 +399,18 @@ export function GrandStrategyGame({ allStates, onOpenAtlas }: GrandStrategyGameP
 
       if (e.key === 'Escape') {
         e.preventDefault();
-        if (isSettingsOpen) {
+        if (s.isSettingsOpen) {
           setIsSettingsOpen(false);
-        } else if (isLoadModalOpen) {
+        } else if (s.isLoadModalOpen) {
           setIsLoadModalOpen(false);
-        } else if (selectedArmyIds.length > 0) {
+        } else if (s.selectedArmyIds.length > 0) {
           setSelectedArmyIds([]);
-        } else if (activeDrawer) {
+        } else if (s.activeDrawer) {
           setActiveDrawer(null);
-        } else if (campaign.phase === 'playing') {
+        } else if (s.campaign.phase === 'playing') {
           setSaveConfirmMessage(null);
           setCampaign((prev) => (prev ? { ...prev, phase: 'paused' } : null));
-        } else if (campaign.phase === 'paused') {
+        } else if (s.campaign.phase === 'paused') {
           setSaveConfirmMessage(null);
           setCampaign((prev) => (prev ? { ...prev, phase: 'playing' } : null));
         }
@@ -379,40 +419,31 @@ export function GrandStrategyGame({ allStates, onOpenAtlas }: GrandStrategyGameP
 
       if (
         e.key === ' ' &&
-        campaign.phase === 'playing' &&
-        !campaign.pendingIncomingUltimatum &&
-        !campaign.peaceConference &&
-        !campaign.activeStoryEvent &&
-        !isTutorialOpen &&
-        !isSettingsOpen
+        s.campaign.phase === 'playing' &&
+        !s.campaign.pendingIncomingUltimatum &&
+        !s.campaign.peaceConference &&
+        !s.campaign.activeStoryEvent &&
+        !s.isTutorialOpen &&
+        !s.isSettingsOpen
       ) {
         e.preventDefault();
         setCampaign((prev) => (prev ? { ...prev, isSimPaused: !prev.isSimPaused } : null));
       } else if (e.key.toLowerCase() === 'm') {
         setSettings((prev) => ({ ...prev, muted: !prev.muted }));
-      } else if (e.key === '1' && campaign.phase === 'playing') {
+      } else if (e.key === '1' && s.campaign.phase === 'playing') {
         setCampaign((prev) => (prev ? { ...prev, speed: 1, isSimPaused: false } : null));
-      } else if (e.key === '2' && campaign.phase === 'playing') {
+      } else if (e.key === '2' && s.campaign.phase === 'playing') {
         setCampaign((prev) => (prev ? { ...prev, speed: 2, isSimPaused: false } : null));
-      } else if (e.key === '3' && campaign.phase === 'playing') {
+      } else if (e.key === '3' && s.campaign.phase === 'playing') {
         setCampaign((prev) => (prev ? { ...prev, speed: 3, isSimPaused: false } : null));
-      } else if (e.key === '5' && campaign.phase === 'playing') {
+      } else if (e.key === '5' && s.campaign.phase === 'playing') {
         setCampaign((prev) => (prev ? { ...prev, speed: 5, isSimPaused: false } : null));
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
-    campaign,
-    titleView,
-    isCustomEditorOpen,
-    isSettingsOpen,
-    isLoadModalOpen,
-    activeDrawer,
-    selectedArmyIds,
-    handleStartCampaign,
-  ]);
+  }, []);
 
   const handleRandomNation = () => {
     const pick = pickRandomSetup(allStates, 'nation', selectedEra, Math.random, selectedTheater);

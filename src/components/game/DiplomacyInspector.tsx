@@ -216,7 +216,7 @@ export function DiplomacyInspector({
           const tileCityNames =
             tile.cities && tile.cities.length > 0
               ? tile.cities.map((c) => c.name)
-              : [tile.name];
+              : [];
 
           if (existing) {
             existing.tileCount += 1;
@@ -274,7 +274,9 @@ export function DiplomacyInspector({
                       <span className="ml-1 font-mono text-[9.5px] text-[#7DD3FC]">
                         [{reg.tileCount} tile]
                       </span>
-                      <span className="ml-1 text-[10px] text-[#8396AA]">({citiesText})</span>
+                      {citiesText && (
+                        <span className="ml-1 text-[10px] text-[#8396AA]">({citiesText})</span>
+                      )}
                     </div>
                     <span
                       className={`shrink-0 font-mono text-[11px] tabular-nums ${

@@ -1830,13 +1830,22 @@ test('every state has real geographic regions, sub-tiles with cities, and higher
   const allTiles = Object.values(camp.provinces);
   assert.ok(allTiles.length > 100, 'Expected rich subdivided tiles across Eurasia');
 
+  const fakeCityRe =
+    /^(Borgo |San Giorgio di |Piana di |Val |Passo di |Altopiano di |Colle di |Riva di |Forte |Rocca di |Campo di |Bosco di |Ponte di |Costa di |Alta |Bassa |Marca di |Distretto |Monti |Deserto |Pianura |Bacino |Valle |Delta |Penisola |Arcipelago |Amazzonia|Regione |Provincia |Territorio |Oblast)/i;
+
   for (const tile of allTiles) {
     assert.ok(tile.regionId && tile.regionId.length > 0, `Tile ${tile.id} missing regionId`);
     assert.ok(tile.regionName && tile.regionName.length > 0, `Tile ${tile.id} missing regionName`);
-    assert.ok(
-      Array.isArray(tile.cities) && tile.cities.length >= 1,
-      `Tile ${tile.id} (${tile.name}) must contain at least 1 real city`
-    );
+    assert.ok(Array.isArray(tile.cities), `Tile ${tile.id} (${tile.name}) cities must be an array`);
+    if (tile.isCapital) {
+      assert.ok(tile.cities.length >= 1, `Capital tile ${tile.id} must contain its real capital city`);
+    }
+    for (const c of tile.cities) {
+      assert.ok(
+        !fakeCityRe.test(c.name) && !/\s+\d+$/.test(c.name),
+        `Tile ${tile.id} (${tile.ownerSlug}) must NOT contain fabricated/non-existent city "${c.name}"`
+      );
+    }
     assert.ok(tile.victoryPoints >= 1, `Tile ${tile.id} must have >= 1 victory point`);
   }
 
@@ -1954,19 +1963,24 @@ test('every nation uses authentic real region names and every real region contai
   }
 });
 
-test('deeper subdivisions split regions even further and assign real cities to EVERY single division', () => {
+test('deeper subdivisions split regions cleanly and assign ONLY real existing cities (zero fabricated cities)', () => {
   const euMod = createNewCampaign(ALL_STATES, 'modern', 'italia', 'europa_eurasia', 'normale');
   const allTiles = Object.values(euMod.provinces);
 
-  // 1. Every single division/tile MUST have >= 1 real named city with VP >= 1
+  const fakeCityPrefixRe =
+    /^(Borgo |San Giorgio di |Piana di |Val |Passo di |Altopiano di |Colle di |Riva di |Forte (?!de Fran|Lauderdale|Worth|Wayne|Lamy)|Rocca di |Campo di |Bosco di |Ponte di |Costa di |Alta |Bassa |Marca di |Distretto |Monti |Deserto |Pianura |Bacino |Valle |Delta |Penisola |Arcipelago |Amazzonia)/i;
+
+  // 1. Every tile has valid cities array, zero fabricated/non-existent city names, and >= 1 VP
   for (const tile of allTiles) {
-    assert.ok(
-      Array.isArray(tile.cities) && tile.cities.length >= 1,
-      `Division tile ${tile.id} (${tile.ownerSlug} / ${tile.regionName}) must contain at least 1 city`
-    );
+    assert.ok(Array.isArray(tile.cities), `Division tile ${tile.id} cities must be an array`);
+    assert.ok(tile.victoryPoints >= 1, `Division tile ${tile.id} must have >= 1 VP`);
     for (const c of tile.cities) {
       assert.ok(c.name.trim().length >= 2, `City name must be non-empty on tile ${tile.id}`);
       assert.ok(c.vp >= 1, `City ${c.name} on tile ${tile.id} must have >= 1 VP`);
+      assert.ok(
+        !fakeCityPrefixRe.test(c.name) && !/\s+\d+$/.test(c.name),
+        `Division tile ${tile.id} (${tile.ownerSlug} / ${tile.regionName}) must NEVER invent fake city "${c.name}"`
+      );
     }
   }
 
@@ -1993,20 +2007,33 @@ test('deeper subdivisions split regions even further and assign real cities to E
   assert.ok(valacchiaCities.includes('Bucarest'), 'Valacchia must contain Bucarest');
   assert.ok(!valacchiaCities.includes('Cluj-Napoca'), 'Valacchia must not contain Cluj-Napoca');
 
-  // 5. Verify zero duplicate primary cities inside Yugoslavia, Bulgaria, and Italy
+  // 5. Verify zero duplicate primary cities inside Yugoslavia, Bulgaria, and Italy, and zero fake cities on World maps
+  const ww2World = createNewCampaign(ALL_STATES, 'ww2', 'italia', 'world', 'normale');
+  for (const tile of Object.values(ww2World.provinces)) {
+    for (const c of tile.cities) {
+      assert.ok(
+        !fakeCityPrefixRe.test(c.name) && !/\s+\d+$/.test(c.name),
+        `WW2 World tile ${tile.id} (${tile.ownerSlug}) must NOT have fake city "${c.name}"`
+      );
+    }
+  }
   const ww2Eur = createNewCampaign(ALL_STATES, 'ww2', 'italia', 'europa_eurasia', 'normale');
   for (const checkSlug of ['italia', 'jugoslavia', 'bulgaria']) {
     const nationTiles = Object.values(ww2Eur.provinces).filter((p) => p.ownerSlug === checkSlug);
     const seenPrimary = new Set<string>();
     for (const tile of nationTiles) {
       const primaryCity = tile.cities[0]?.name.toLowerCase();
-      assert.ok(primaryCity, `${checkSlug} tile ${tile.id} must have a primary city`);
+      if (!primaryCity) continue;
       assert.ok(
         !seenPrimary.has(primaryCity),
         `${checkSlug} must not repeat primary city "${tile.cities[0].name}" across divisions`
       );
       seenPrimary.add(primaryCity);
     }
+    assert.ok(
+      seenPrimary.size >= 8,
+      `${checkSlug} must retain rich authentic real cities (got ${seenPrimary.size})`
+    );
   }
 });
 

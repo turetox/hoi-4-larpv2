@@ -1453,7 +1453,131 @@ export const REAL_CITIES_BY_COUNTRY_SLUG: Record<string, string[]> = {
   turkmenistan: ['Aşgabat', 'Türkmenabat', 'Mary', 'Türkmenbaşy'],
   kirghizistan: ['Biškek', 'Osh', 'Karakol'],
   tagikistan: ['Dušanbe', 'Khujand', 'Kulob'],
+  afghanistan: ['Kabul', 'Kandahar', 'Herat', 'Mazar-i-Sharif', 'Jalalabad', 'Kunduz', 'Ghazni'],
+  mongolia: ['Ulan Bator', 'Erdenet', 'Darkhan', 'Choibalsan', 'Ölgii'],
+  kazakistan: ['Astana', 'Almaty', 'Shymkent', 'Karaganda', 'Aktobe', 'Atyrau', 'Pavlodar', 'Semey', 'Aktau', 'Oral'],
+  birmania: ['Naypyidaw', 'Yangon', 'Mandalay', 'Mawlamyine', 'Bago', 'Pathein', 'Taunggyi', 'Myitkyina'],
+  malesia: ['Kuala Lumpur', 'George Town', 'Johor Bahru', 'Ipoh', 'Kuching', 'Kota Kinabalu', 'Malacca'],
+  cambogia: ['Phnom Penh', 'Siem Reap', 'Battambang', 'Sihanoukville'],
+  laos: ['Vientiane', 'Luang Prabang', 'Pakse', 'Savannakhet'],
+  bangladesh: ['Dacca', 'Chittagong', 'Khulna', 'Rajshahi', 'Sylhet'],
+  nepal: ['Kathmandu', 'Pokhara', 'Biratnagar', 'Lalitpur'],
+  'sri-lanka': ['Colombo', 'Kandy', 'Galle', 'Jaffna', 'Trincomalee'],
+  'emirati-arabi-uniti': ['Abu Dhabi', 'Dubai', 'Sharjah', 'Al Ain', 'Fujairah'],
+  israele: ['Gerusalemme', 'Tel Aviv', 'Haifa', 'Be’er Sheva', 'Eilat'],
+  libano: ['Beirut', 'Tripoli', 'Sidone', 'Tiro', 'Zahle'],
+  sudan: ['Khartum', 'Omdurman', 'Port Sudan', 'Kassala', 'El-Obeid', 'Nyala', 'Al-Fashir', 'Wad Madani'],
+  'sudan-del-sud': ['Giuba', 'Wau', 'Malakal', 'Yei'],
+  angola: ['Luanda', 'Huambo', 'Lobito', 'Benguela', 'Lubango', 'Cabinda', 'Malanje', 'Namibe'],
+  mozambico: ['Maputo', 'Beira', 'Nampula', 'Quelimane', 'Tete', 'Nacala', 'Pemba', 'Inhambane'],
+  'repubblica-democratica-del-congo': ['Kinshasa', 'Lubumbashi', 'Mbuji-Mayi', 'Kisangani', 'Kananga', 'Goma', 'Bukavu', 'Matadi', 'Kolwezi'],
+  mali: ['Bamako', 'Sikasso', 'Mopti', 'Ségou', 'Kayes', 'Timbuctù', 'Gao'],
+  niger: ['Niamey', 'Zinder', 'Maradi', 'Agadez', 'Tahoua', 'Dosso'],
+  ciad: ['N’Djamena', 'Moundou', 'Sarh', 'Abéché', 'Faya-Largeau'],
+  namibia: ['Windhoek', 'Walvis Bay', 'Swakopmund', 'Oshakati', 'Lüderitz', 'Keetmanshoop'],
+  botswana: ['Gaborone', 'Francistown', 'Maun', 'Serowe', 'Kasane'],
+  madagascar: ['Antananarivo', 'Toamasina', 'Antsirabe', 'Mahajanga', 'Fianarantsoa', 'Toliara', 'Antsiranana'],
+  somalia: ['Mogadiscio', 'Hargeisa', 'Bosaso', 'Chisimaio', 'Berbera', 'Baidoa'],
+  camerun: ['Yaoundé', 'Douala', 'Garoua', 'Bamenda', 'Maroua', 'Bafoussam'],
+  senegal: ['Dakar', 'Touba', 'Thiès', 'Saint-Louis', 'Kaolack', 'Ziguinchor'],
+  ghana: ['Accra', 'Kumasi', 'Tamale', 'Takoradi', 'Cape Coast'],
+  'costa-davorio': ['Yamoussoukro', 'Abidjan', 'Bouaké', 'San-Pédro', 'Korhogo'],
+  uganda: ['Kampala', 'Gulu', 'Lira', 'Mbarara', 'Jinja', 'Entebbe'],
+  zambia: ['Lusaka', 'Kitwe', 'Ndola', 'Livingstone', 'Kabwe', 'Chipata'],
+  zimbabwe: ['Harare', 'Bulawayo', 'Mutare', 'Gweru', 'Masvingo'],
+  mauritania: ['Nouakchott', 'Nouadhibou', 'Kiffa', 'Kaédi', 'Atar', 'Zouérat'],
+  guinea: ['Conakry', 'Nzérékoré', 'Kankan', 'Kindia', 'Labé'],
+  'burkina-faso': ['Ouagadougou', 'Bobo-Dioulasso', 'Koudougou', 'Ouahigouya'],
+  eritrea: ['Asmara', 'Massaua', 'Assab', 'Cheren'],
+  gabon: ['Libreville', 'Port-Gentil', 'Franceville', 'Oyem'],
+  congo: ['Brazzaville', 'Pointe-Noire', 'Dolisie', 'Owando'],
+  'repubblica-centrafricana': ['Bangui', 'Bimbo', 'Berbérati', 'Bambari', 'Bouar'],
+  'africa-francese': [
+    'Algeri', 'Orano', 'Costantina', 'Tunisi', 'Casablanca', 'Rabat', 'Marrakech', 'Fès',
+    'Dakar', 'Bamako', 'Timbuctù', 'Abidjan', 'Conakry', 'Niamey', 'Ouagadougou',
+    'Brazzaville', 'Libreville', 'Bangui', 'Fort-Lamy', 'Douala', 'Yaoundé', 'Tananarive', 'Tamatave',
+  ],
+  'africa-orientale-italiana': ['Addis Abeba', 'Asmara', 'Mogadiscio', 'Massaua', 'Gondar', 'Harar', 'Dire Daua', 'Chisimaio', 'Assab'],
+  'indocina-francese': ['Hanoi', 'Saigon', 'Haiphong', 'Huế', 'Phnom Penh', 'Vientiane', 'Da Nang', 'Luang Prabang'],
+  'india-britannica': ['Nuova Delhi', 'Calcutta', 'Bombay', 'Madras', 'Karachi', 'Lahore', 'Rangoon', 'Dacca', 'Bangalore', 'Hyderabad', 'Lucknow', 'Ahmedabad'],
+  'indie-orientali-olandesi': ['Batavia', 'Surabaya', 'Medan', 'Bandung', 'Semarang', 'Makassar', 'Palembang', 'Balikpapan'],
+  argentina: ['Buenos Aires', 'Córdoba', 'Rosario', 'Mendoza', 'San Miguel de Tucumán', 'La Plata', 'Mar del Plata', 'Salta', 'Santa Fe', 'Bahía Blanca', 'Neuquén', 'Ushuaia'],
+  brasile: ['Rio de Janeiro', 'San Paolo', 'Brasilia', 'Salvador', 'Fortaleza', 'Belo Horizonte', 'Manaus', 'Curitiba', 'Recife', 'Porto Alegre', 'Belém', 'Goiânia', 'Natal', 'Florianópolis', 'Cuiabá'],
+  guatemala: ['Città del Guatemala', 'Quetzaltenango', 'Escuintla', 'Puerto Barrios'],
+  honduras: ['Tegucigalpa', 'San Pedro Sula', 'La Ceiba', 'Choluteca'],
+  nicaragua: ['Managua', 'León', 'Granada', 'Matagalpa'],
+  'costa-rica': ['San José', 'Alajuela', 'Limón', 'Puntarenas'],
+  panama: ['Città di Panama', 'Colón', 'David'],
+  'repubblica-dominicana': ['Santo Domingo', 'Santiago de los Caballeros', 'La Romana', 'Puerto Plata'],
+  haiti: ['Port-au-Prince', 'Cap-Haïtien', 'Les Cayes', 'Gonaïves'],
+  giamaica: ['Kingston', 'Montego Bay', 'Spanish Town'],
+  'papua-nuova-guinea': ['Port Moresby', 'Lae', 'Mount Hagen', 'Madang', 'Rabaul'],
+  manciukuo: ['Changchun', 'Mukden', 'Harbin', 'Dalian', 'Jilin', 'Qiqihar', 'Jinzhou', 'Andong'],
+  tibet: ['Lhasa', 'Shigatse', 'Chamdo', 'Gyantse'],
+  sinkiang: ['Ürümqi', 'Kashgar', 'Yining', 'Turfan', 'Hami', 'Hotan'],
+  'impero-austro-ungarico': ['Vienna', 'Budapest', 'Praga', 'Graz', 'Trieste', 'Cracovia', 'Leopoli', 'Zagabria', 'Brno', 'Sarajevo', 'Innsbruck', 'Salisburgo', 'Fiume', 'Timișoara', 'Cluj-Napoca', 'Debrecen'],
+  'impero-tedesco': ['Berlino', 'Amburgo', 'Monaco di Baviera', 'Colonia', 'Francoforte', 'Lipsia', 'Dresda', 'Breslavia', 'Stoccarda', 'Königsberg', 'Danzica', 'Stettino', 'Strasburgo', 'Hannover', 'Norimberga'],
+  'impero-russo': ['San Pietroburgo', 'Mosca', 'Varsavia', 'Kiev', 'Odessa', 'Helsinki', 'Riga', 'Tbilisi', 'Baku', 'Tashkent', 'Kazan', 'Rostov sul Don', 'Novosibirsk', 'Irkutsk', 'Vladivostok', 'Ekaterinburg'],
+  'impero-britannico': ['Londra', 'Birmingham', 'Manchester', 'Glasgow', 'Edimburgo', 'Liverpool', 'Belfast', 'Dublino', 'Cardiff', 'Il Cairo', 'Nuova Delhi', 'Singapore', 'Hong Kong'],
+  'regno-unito': ['Londra', 'Birmingham', 'Manchester', 'Liverpool', 'Glasgow', 'Edimburgo', 'Leeds', 'Bristol', 'Cardiff', 'Belfast', 'Sheffield', 'Newcastle', 'Aberdeen', 'Plymouth'],
+  francia: ['Parigi', 'Marsiglia', 'Lione', 'Tolosa', 'Nizza', 'Nantes', 'Strasburgo', 'Montpellier', 'Bordeaux', 'Lilla', 'Rennes', 'Reims', 'Rouen', 'Tolone', 'Grenoble', 'Brest'],
+  germania: ['Berlino', 'Amburgo', 'Monaco di Baviera', 'Colonia', 'Francoforte', 'Stoccarda', 'Düsseldorf', 'Lipsia', 'Dortmund', 'Essen', 'Brema', 'Dresda', 'Hannover', 'Norimberga', 'Kiel'],
+  italia: ['Roma', 'Milano', 'Napoli', 'Torino', 'Palermo', 'Genova', 'Bologna', 'Firenze', 'Bari', 'Catania', 'Venezia', 'Verona', 'Messina', 'Padova', 'Trieste', 'Cagliari', 'Taranto', 'Brescia'],
+  spagna: ['Madrid', 'Barcellona', 'Valencia', 'Siviglia', 'Saragozza', 'Malaga', 'Murcia', 'Palma di Maiorca', 'Bilbao', 'Alicante', 'Cordova', 'Valladolid', 'Vigo', 'La Coruña', 'Granada'],
 };
+
+const KNOWN_NON_CITY_GEOGRAPHIC_RE =
+  /^(monti\b|monte\s+(?!carlo\b|video\b)|catena\b|alpi\b|appennini\b|deserto\b|pianura\b|piana\b|altopiano\b|altopiani\b|altipiani\b|bacino\b|valle\b|valli\b|costa\s+|costiera\b|riviera\b|delta\b|golfo\b|baia\b|penisola\b|isola\b|isole\b|arcipelago\b|stretto\b|istmo\b|foresta\b|selva\b|steppa\b|tundra\b|taiga\b|savana\b|praterie\b|prateria\b|regione\b|provincia\b|province\b|territorio\b|territori\b|distretto\b|oblast[’']?\b|voivodato\b|dipartimento\b|sierra\b|cordigliera\b|amazzonia\b|sahara\b|sahel\b|kalahari\b|patagonia\b|pampas\b|llanos\b|siberia\b|caucaso\b|urali\b|estremo\s+oriente|corridoio\b|fascia\b|agro\b|borgo\s+|san\s+giorgio\s+di\s+|passo\s+di\s+|colle\s+di\s+|riva\s+di\s+|forte\s+(?!de\s+fran|lauderdale|worth|wayne|lamy)|rocca\s+di\s+|campo\s+di\s+|bosco\s+di\s+|ponte\s+di\s+|marca\s+di\s+|val\s+|alta\s+|bassa\s+|alto\s+|basso\s+|grande\s+|piccola\s+)/i;
+
+const KNOWN_DIRECTIONAL_WORD_RE =
+  /\b(nord|sud|est|ovest|nord-est|nord-ovest|sud-est|sud-ovest|settentrionale|meridionale|orientale|occidentale|centrale|centrali|settentrionali|meridionali|orientali|occidentali)\b/i;
+
+const DIRECTIONAL_REAL_CITY_WHITELIST = new Set([
+  'east london',
+  'west palm beach',
+  'south bend',
+  'north bay',
+  'port sudan',
+  'sudbury',
+  'nordhausen',
+  'oostende',
+  'ostenda',
+  'westerland',
+  'mar del plata',
+  'tarawa sud',
+]);
+
+/**
+ * Strips verbose encyclopedic annotations from capital strings (e.g.
+ * "Berna (città federale)" -> "Berna", "Pretoria (esecutiva), Città del Capo..." -> "Pretoria").
+ */
+export function cleanCapitalCityName(raw: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  const withoutParens = trimmed.replace(/\s*\([^)]*\)/g, '').trim();
+  const primary = withoutParens.split(/\s*[/,;]\s*/)[0]?.trim() || withoutParens;
+  return primary;
+}
+
+/**
+ * Strict filter ensuring only real settlements/cities are stored in `prov.cities`.
+ * Rejects fabricated fallback prefixes, numbered districts, compass/directional labels,
+ * and physical landforms (mountains, deserts, plains, basins, coasts, etc.).
+ */
+export function isLikelyRealCityName(name: string): boolean {
+  const clean = name.trim();
+  if (clean.length < 2 || clean.length > 44) return false;
+  if (/[&/()[\]]/.test(clean)) return false;
+  if (/\s+\d+$/.test(clean) || /\b\d+\.\d+\b/.test(clean)) return false;
+  const lower = clean.toLowerCase();
+  if (DIRECTIONAL_REAL_CITY_WHITELIST.has(lower)) return true;
+  if (KNOWN_NON_CITY_GEOGRAPHIC_RE.test(clean)) return false;
+  if (KNOWN_DIRECTIONAL_WORD_RE.test(clean)) return false;
+  if (/^(settore|zona|area|fronte|confine|interno|litorale|entroterra|mar\s+(?!del\s+plata)|mare\s+|oceano\s+|rio\s+(?!de\s+janeiro|cuarto|gallegos|branco))/i.test(clean)) {
+    return false;
+  }
+  return true;
+}
 
 export function slugifyRegionKey(regionName: string): string {
   return regionName
@@ -1465,8 +1589,8 @@ export function slugifyRegionKey(regionName: string): string {
 }
 
 /**
- * Cleanly resolves an authentic real region name & 2–4 real cities from any curated or organic seed,
- * guaranteeing capital tiles carry significantly higher Victory Points and zero fake compass names!
+ * Cleanly resolves an authentic real region name & verified real cities from any curated or organic seed.
+ * Never fabricates synthetic cities or pushes geographic landforms as cities.
  */
 export function buildRegionAndCitiesForSeed(params: {
   slug: string;
@@ -1494,9 +1618,28 @@ export function buildRegionAndCitiesForSeed(params: {
     forcedRegionName,
   } = params;
 
+  const cleanCap = cleanCapitalCityName(countryCapital);
   const override = CURATED_SEED_REGION_OVERRIDES[seedName];
   let regionName = forcedRegionName || override?.regionName || seedName;
   const extractedCities: string[] = override ? [...override.cities] : [];
+  const pool = REAL_CITIES_BY_COUNTRY_SLUG[slug] ?? [];
+  const poolLower = new Set(pool.map((c) => c.toLowerCase()));
+  const capLower = cleanCap.toLowerCase();
+
+  const acceptExtractedCandidate = (cand: string) => {
+    const clean = cand.trim();
+    if (clean.length < 2) return;
+    const lower = clean.toLowerCase();
+    // Always accept verified country capital or entries from the real city pool
+    if (lower === capLower || poolLower.has(lower)) {
+      extractedCities.push(clean);
+      return;
+    }
+    if (lower === countryName.toLowerCase()) return;
+    if (isLikelyRealCityName(clean)) {
+      extractedCities.push(clean);
+    }
+  };
 
   if (!override) {
     // Parse parenthetical city hint if present, e.g. "Transilvania (Cluj)" -> region="Transilvania", city="Cluj"
@@ -1521,44 +1664,47 @@ export function buildRegionAndCitiesForSeed(params: {
         regionName = left;
       }
       if (!isMetaTag) {
-        for (const piece of inside.split(/[/,-]/)) {
-          const clean = piece.trim();
-          if (clean.length >= 2) extractedCities.push(clean);
+        for (const piece of inside.split(/[/,·]/)) {
+          acceptExtractedCandidate(piece);
         }
+      }
+      // Also check left side if it's a real city name (e.g. "Algeri (Africa Nord Fr.)")
+      if (isMetaTag && (left.toLowerCase() === capLower || poolLower.has(left.toLowerCase()))) {
+        acceptExtractedCandidate(left);
       }
     } else if (seedName.includes('&')) {
       const parts = seedName.split('&').map((p) => p.trim());
       if (!forcedRegionName) {
         // When formatted as "City & Region" (e.g. "Kabul & Monti dell'Hindukush"), prefer the geographic region part!
-        const leftIsCapital =
-          parts[0].toLowerCase() === (countryCapital || '').toLowerCase() ||
-          (REAL_CITIES_BY_COUNTRY_SLUG[slug] ?? []).some(
-            (c) => c.toLowerCase() === parts[0].toLowerCase()
-          );
+        const leftIsCity =
+          parts[0].toLowerCase() === capLower ||
+          poolLower.has(parts[0].toLowerCase());
         regionName =
-          leftIsCapital && parts[1] && parts[1].length >= 3
+          leftIsCity && parts[1] && parts[1].length >= 3
             ? parts[1].replace(/^(Pianura|Bacino|Altopiano|Valle|Costa|Monti|Deserto)\s+(del|della|dell’|dell'|di|dei|delle)\s+/i, '').trim() || parts[1]
             : parts[0];
       }
-      if (parts[0].length >= 2) extractedCities.push(parts[0]);
-      if (parts[1] && parts[1].length >= 2 && parts[1].length <= 24) {
-        extractedCities.push(parts[1]);
+      // Only push halves that are genuine real city names (NEVER landforms like "Monti dell'Hindukush"!)
+      if (parts[0]) acceptExtractedCandidate(parts[0]);
+      if (parts[1] && (parts[1].toLowerCase() === capLower || poolLower.has(parts[1].toLowerCase()))) {
+        acceptExtractedCandidate(parts[1]);
       }
     }
   }
 
-  // Pull from country's authentic city pool to guarantee 2–3 real cities for sub-tile distribution
-  const pool = REAL_CITIES_BY_COUNTRY_SLUG[slug] ?? [];
   const cities: TileCity[] = [];
   const pushUniqueCity = (name: string, vp: number, cap = false) => {
     const clean = name.trim();
     if (!clean) return;
+    if (!cap && !override && !poolLower.has(clean.toLowerCase()) && clean.toLowerCase() !== capLower && !isLikelyRealCityName(clean)) {
+      return;
+    }
     if (cities.some((c) => c.name.toLowerCase() === clean.toLowerCase())) return;
     cities.push(cap ? { name: clean, isCapital: true, vp } : { name: clean, vp });
   };
 
   if (isCapital) {
-    const capName = countryCapital || extractedCities[0] || pool[0] || countryName;
+    const capName = cleanCap || extractedCities[0] || pool[0] || countryName;
     const capVp = Math.max(18, Math.round(rawVp * 1.85));
     pushUniqueCity(capName, capVp, true);
 
@@ -1572,10 +1718,11 @@ export function buildRegionAndCitiesForSeed(params: {
   } else {
     const primaryName =
       extractedCities[0] ||
-      pool[(seedIndex + 1) % Math.max(1, pool.length)] ||
-      regionName;
-    const primaryVp = Math.max(2, Math.round(rawVp * 0.8));
-    pushUniqueCity(primaryName, primaryVp);
+      (pool.length > 0 ? pool[(seedIndex + 1) % pool.length] : '');
+    if (primaryName) {
+      const primaryVp = Math.max(2, Math.round(rawVp * 0.8));
+      pushUniqueCity(primaryName, primaryVp);
+    }
 
     for (let k = 1; k < extractedCities.length && cities.length < 3; k++) {
       pushUniqueCity(extractedCities[k], Math.max(2, Math.round(rawVp * 0.35)));
@@ -1588,7 +1735,7 @@ export function buildRegionAndCitiesForSeed(params: {
     }
   }
 
-  const totalVp = cities.reduce((sum, c) => sum + c.vp, 0);
+  const totalVp = Math.max(1, cities.reduce((sum, c) => sum + c.vp, 0));
   const slugifiedRegion = slugifyRegionKey(regionName);
 
   return {
@@ -1601,7 +1748,7 @@ export function buildRegionAndCitiesForSeed(params: {
 
 /**
  * Extra authentic local cities per real region name so that when any region is subdivided
- * into 3–5 playable internal tiles, EVERY single division gets real local cities of that region.
+ * into internal tiles, real urban tiles get authentic local cities of that region.
  */
 const EXTRA_CITIES_BY_REGION_NAME: Record<string, string[]> = {
   Piemonte: ['Torino', 'Novara', 'Alessandria', 'Cuneo', 'Asti', 'Biella', 'Vercelli'],
@@ -1628,6 +1775,7 @@ const EXTRA_CITIES_BY_REGION_NAME: Record<string, string[]> = {
   Occitania: ['Tolosa', 'Montpellier', 'Nîmes', 'Perpignano', 'Carcassonne'],
   'Nuova Aquitania': ['Bordeaux', 'Limoges', 'Poitiers', 'La Rochelle', 'Bayonne', 'Pau'],
   'Grand Est': ['Strasburgo', 'Metz', 'Nancy', 'Reims', 'Mulhouse', 'Colmar'],
+  'Grande Est': ['Strasburgo', 'Metz', 'Nancy', 'Reims', 'Mulhouse', 'Colmar'],
   'Alta Francia': ['Lilla', 'Amiens', 'Calais', 'Dunkerque', 'Arras'],
   Baviera: ['Monaco di Baviera', 'Norimberga', 'Augusta', 'Ratisbona', 'Würzburg', 'Passavia'],
   'Baden-Württemberg': ['Stoccarda', 'Mannheim', 'Karlsruhe', 'Friburgo', 'Ulma', 'Heidelberg'],
@@ -1725,13 +1873,13 @@ const EXTRA_NATION_CITIES_BY_SLUG: Record<string, string[]> = {
 };
 
 /**
- * Distributes a real region's authentic cities & Victory Points cleanly across `subCount` (2–5)
- * internal organic sub-tiles INSIDE that region.
+ * Distributes ONLY authentic real cities & Victory Points cleanly across `subCount`
+ * internal organic sub-tiles INSIDE a real region.
  * - All internal sub-tiles keep the exact same `regionId` and real `regionName`.
- * - ONLY the sub-tile at `capitalSubIdx` keeps `isCapital: true` and the high capital city VP,
- *   so the capital tile always beats every non-capital tile on VP!
- * - EVERY single sub-tile (division) is guaranteed to have at least 1 named city (`cities.length >= 1`)
- *   and Victory Points (`>= 2`), deduplicated across the entire nation via `usedCityNames`!
+ * - ONLY the sub-tile at `capitalSubIdx` keeps `isCapital: true` and the high capital city VP.
+ * - NEVER fabricates non-existent or synthetic city names ("Borgo ...", "San Giorgio di ...",
+ *   "Val ...", "Distretto ...", etc.): rural/wilderness sub-tiles beyond available real cities
+ *   cleanly remain territorial tiles with `cities: []` and `victoryPoints: 1`.
  */
 export function distributeRegionCitiesAcrossSubTiles(params: {
   slug: string;
@@ -1768,11 +1916,13 @@ export function distributeRegionCitiesAcrossSubTiles(params: {
   };
 
   if (subCount <= 1) {
-    const safeCities: TileCity[] =
-      parentCities.length > 0
-        ? parentCities.map((c) => ({ ...c }))
-        : [{ name: regionName || parentSeedName, isCapital: capitalSubIdx >= 0, vp: capitalSubIdx >= 0 ? 18 : 2 }];
-    for (const c of safeCities) markCityUsed(c.name);
+    const safeCities: TileCity[] = [];
+    for (const c of parentCities) {
+      if (c.isCapital || !isCityUsed(c.name)) {
+        markCityUsed(c.name);
+        safeCities.push({ ...c });
+      }
+    }
     const vp = safeCities.reduce((s, c) => s + c.vp, 0);
     return [
       {
@@ -1800,9 +1950,9 @@ export function distributeRegionCitiesAcrossSubTiles(params: {
     }
   }
 
-  // First pull extra real cities belonging specifically to this real region!
+  // First pull extra real cities belonging specifically to this real region
   for (const cand of regionalExtras) {
-    if (orderedCities.length >= subCount + 1) break;
+    if (orderedCities.length >= subCount) break;
     const key = cand.toLowerCase();
     if (cand && !existingNames.has(key) && !isCityUsed(cand)) {
       existingNames.add(key);
@@ -1811,7 +1961,7 @@ export function distributeRegionCitiesAcrossSubTiles(params: {
     }
   }
 
-  // Next pull unused cities from the country's real city pool so NO two divisions in the same nation share a city name
+  // Next pull unused real cities from the country's real city pool (strictly real cities, zero fabrication!)
   let poolCursor = seedIndex * 3 + 1;
   while (
     orderedCities.length < subCount &&
@@ -1828,29 +1978,6 @@ export function distributeRegionCitiesAcrossSubTiles(params: {
     }
   }
 
-  // Realistic geographic urban sub-center names when a region has more sub-tiles than curated city entries
-  const baseRoot = regionName.replace(/^Oblast’\s+di\s+|^Territorio\s+di\s+|^Voivodato\s+di\s+|^Regione\s+(del|della|dell’)\s+/i, '').trim() || regionName;
-  const subDistrictFallbacks = [
-    `Borgo ${baseRoot}`,
-    `San Giorgio di ${baseRoot}`,
-    `Piana di ${baseRoot}`,
-    `Val ${baseRoot}`,
-    `Porto ${baseRoot}`,
-    `Passo di ${baseRoot}`,
-    `Altopiano di ${baseRoot}`,
-    `Colle di ${baseRoot}`,
-    `Riva di ${baseRoot}`,
-    `Forte ${baseRoot}`,
-    `Rocca di ${baseRoot}`,
-    `Campo di ${baseRoot}`,
-    `Bosco di ${baseRoot}`,
-    `Ponte di ${baseRoot}`,
-    `Costa di ${baseRoot}`,
-    `Alta ${baseRoot}`,
-    `Bassa ${baseRoot}`,
-    `Marca di ${baseRoot}`,
-  ];
-
   // Separate capital city (if any) from non-capital cities so capital ALWAYS goes to capitalSubIdx
   const capCityIdx = orderedCities.findIndex((c) => c.isCapital);
   const capCity = capCityIdx >= 0 ? orderedCities[capCityIdx] : null;
@@ -1863,37 +1990,17 @@ export function distributeRegionCitiesAcrossSubTiles(params: {
     buckets[capitalSubIdx].push({ ...capCity });
   }
 
-  // First pass: guarantee EVERY single division/sub-tile gets at least 1 real city
+  // First pass: assign ONLY genuine real cities to sub-tiles; rural tiles without a real city cleanly stay empty (`[]`)
   let cursor = 0;
-  let fbIdx = 0;
-  const maxFbAttempts = subCount + subDistrictFallbacks.length + 32;
   for (let s = 0; s < subCount; s++) {
     if (buckets[s].length > 0) continue;
     if (cursor < nonCapCities.length) {
       buckets[s].push({ ...nonCapCities[cursor] });
       cursor++;
-    } else {
-      let fbName =
-        fbIdx < subDistrictFallbacks.length
-          ? subDistrictFallbacks[fbIdx]
-          : `Distretto ${baseRoot} ${fbIdx - subDistrictFallbacks.length + 2}`;
-      fbIdx++;
-      let guard = 0;
-      while ((existingNames.has(fbName.toLowerCase()) || isCityUsed(fbName)) && guard < maxFbAttempts) {
-        fbName =
-          fbIdx < subDistrictFallbacks.length
-            ? subDistrictFallbacks[fbIdx]
-            : `${baseRoot} ${fbIdx - subDistrictFallbacks.length + 2}`;
-        fbIdx++;
-        guard++;
-      }
-      existingNames.add(fbName.toLowerCase());
-      markCityUsed(fbName);
-      buckets[s].push({ name: fbName, vp: 2 });
     }
   }
 
-  // Second pass: distribute remaining secondary cities across buckets (preferring non-capital tiles first)
+  // Second pass: if any extra verified regional cities remain, distribute them across buckets
   let roundTarget = (primaryIdx + 1) % subCount;
   while (cursor < nonCapCities.length) {
     buckets[roundTarget].push({ ...nonCapCities[cursor] });
@@ -1901,21 +2008,31 @@ export function distributeRegionCitiesAcrossSubTiles(params: {
     roundTarget = (roundTarget + 1) % subCount;
   }
 
+  const baseRoot =
+    regionName
+      .replace(/^Oblast’\s+di\s+|^Territorio\s+di\s+|^Voivodato\s+di\s+|^Regione\s+(del|della|dell’)\s+/i, '')
+      .trim() || regionName;
+
   return buckets.map((tileCities, s) => {
     const isCapTile = s === capitalSubIdx && capitalSubIdx >= 0;
-    const totalVp = Math.max(2, tileCities.reduce((acc, c) => acc + c.vp, 0));
+    const totalVp =
+      tileCities.length > 0
+        ? Math.max(2, tileCities.reduce((acc, c) => acc + c.vp, 0))
+        : 1;
 
-    // Keep the parent's iconic geographic anchor name on the primary tile,
-    // and give each sibling tile inside the same real region its crisp local city name!
     let tileName: string;
     if (s === primaryIdx) {
       tileName = parentSeedName;
     } else if (tileCities.length >= 2) {
       tileName = `${tileCities[0].name} & ${tileCities[1].name}`;
-    } else if (tileCities[0].name.includes(regionName) || tileCities[0].name.includes(baseRoot)) {
-      tileName = tileCities[0].name;
+    } else if (tileCities.length === 1) {
+      tileName =
+        tileCities[0].name.includes(regionName) || tileCities[0].name.includes(baseRoot)
+          ? tileCities[0].name
+          : `${tileCities[0].name} (${regionName})`;
     } else {
-      tileName = `${tileCities[0].name} (${regionName})`;
+      // Rural/non-urban territorial tile inside this real region — no fake city name
+      tileName = regionName;
     }
 
     return {

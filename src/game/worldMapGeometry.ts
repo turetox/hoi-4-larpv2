@@ -17,6 +17,7 @@ import {
   buildRegionAndCitiesForSeed,
   CURATED_REGION_SUBTILES_BY_SLUG,
   distributeRegionCitiesAcrossSubTiles,
+  isLikelyRealCityName,
   REAL_FALLBACK_REGIONS_BY_SLUG,
   slugifyRegionKey,
 } from './realRegionsAndCities';
@@ -3092,6 +3093,15 @@ export function getEraWorldMapData(
       if (!nationProvs.some((p) => p.isCapital) && nationProvs.length > 0) {
         nationProvs[0].isCapital = true;
         nationProvs[0].victoryPoints = Math.max(18, nationProvs[0].victoryPoints);
+        if (nationProvs[0].cities.length > 0) {
+          nationProvs[0].cities[0] = {
+            ...nationProvs[0].cities[0],
+            isCapital: true,
+            vp: Math.max(18, nationProvs[0].cities[0].vp),
+          };
+        } else {
+          nationProvs[0].cities = [{ name: state.capital || state.name, isCapital: true, vp: 18 }];
+        }
       }
       continue;
     }
@@ -3429,9 +3439,13 @@ export function getEraWorldMapData(
           }
         }
 
+        const separatedCityCandidate = provName.split(' (')[0].trim();
         const baseCities: TileCity[] = isPrimary
           ? seeds[i].cities.map((c) => ({ ...c }))
-          : [{ name: provName.split(' (')[0], vp: Math.max(2, Math.round(seeds[i].vp * 0.35)) }];
+          : isLikelyRealCityName(separatedCityCandidate) &&
+              separatedCityCandidate.toLowerCase() !== state.name.toLowerCase()
+            ? [{ name: separatedCityCandidate, vp: Math.max(2, Math.round(seeds[i].vp * 0.35)) }]
+            : [];
 
         const distributed = distributeRegionCitiesAcrossSubTiles({
           slug,
@@ -3453,8 +3467,8 @@ export function getEraWorldMapData(
           const subMeta = distributed[sIdx];
 
           let subName = subMeta.tileName;
-          if (usedProvNames.has(subName)) {
-            subName = `${subName} (${i + 1}${subTileRingSets.length > 1 ? `.${sIdx + 1}` : ''})`;
+          if (subMeta.cities.length > 0 && usedProvNames.has(subName)) {
+            subName = `${subName} (${regionName})`;
           }
           usedProvNames.add(subName);
 
@@ -3519,8 +3533,14 @@ export function getEraWorldMapData(
           const [lon, lat] = unprojectMapXYToLonLat(largest.cx, largest.cy, theater, customBounds);
           provName = resolveSeparatedLandmassName(provName, lon, lat, usedProvNames, cIdx).name;
         }
-        const fallbackCityName = provName.split(' (')[0];
-        const fallbackVp = isPrimary ? 18 : 3;
+        const fallbackCityName = provName.split(' (')[0].trim();
+        const fallbackCities: TileCity[] = isPrimary
+          ? [{ name: state.capital || fallbackCityName, isCapital: true, vp: 18 }]
+          : isLikelyRealCityName(fallbackCityName) &&
+              fallbackCityName.toLowerCase() !== state.name.toLowerCase()
+            ? [{ name: fallbackCityName, isCapital: false, vp: 3 }]
+            : [];
+        const fallbackVp = isPrimary ? 18 : fallbackCities.length > 0 ? 3 : 1;
         const fallbackRegId = `reg_${slug}_base_${cIdx}`;
         const fallbackRegName =
           isPrimary ? REAL_FALLBACK_REGIONS_BY_SLUG[slug]?.[0] || state.name : fallbackCityName;
@@ -3530,7 +3550,7 @@ export function getEraWorldMapData(
           name: provName,
           regionId: fallbackRegId,
           regionName: fallbackRegName,
-          cities: [{ name: fallbackCityName, isCapital: isPrimary, vp: fallbackVp }],
+          cities: fallbackCities,
           ownerSlug: slug,
           controllerSlug: slug,
           originalSlug: slug,
@@ -3564,6 +3584,8 @@ export function getEraWorldMapData(
             isCapital: true,
             vp: Math.max(18, nationProvs[0].cities[0].vp),
           };
+        } else {
+          nationProvs[0].cities = [{ name: state.capital || state.name, isCapital: true, vp: 18 }];
         }
       }
     }

@@ -70,7 +70,17 @@ export function WarRoomHud({
   const mp = computeRecruitableManpower(player);
   const dailyPp = computeDailyPoliticalPowerGain(campaign, player);
   const difficultyMeta = DIFFICULTY_CONFIGS[campaign.difficulty ?? 'normale'];
-  const storyOverview = useMemo(() => getIdeologyStoryOverview(campaign), [campaign]);
+  const storyOverview = useMemo(
+    () => getIdeologyStoryOverview(campaign),
+    [
+      campaign.id,
+      campaign.playerSlug,
+      campaign.completedStoryIds,
+      campaign.storyChronicle.length,
+      player.subIdeology,
+      player.rulingIdeology,
+    ]
+  );
 
   const dateLabel = formatCampaignDate(
     campaign.startYear,

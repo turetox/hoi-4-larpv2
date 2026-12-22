@@ -44,23 +44,23 @@ export const GRAPHICS_QUALITY_SPECS: Record<GraphicsQuality, GraphicsQualitySpec
     id: 'high',
     label: 'Alta',
     shortLabel: 'Alta',
-    description: 'Dettaglio completo con confini a 3 livelli, città in ogni divisione ed evidenziazioni regionali.',
-    svgShapeRendering: 'geometricPrecision',
+    description: 'Dettaglio completo ad alte prestazioni con confini a 3 livelli, città reali ed evidenziazioni regionali.',
+    svgShapeRendering: 'auto',
     showAmbientEffects: true,
     showShadows: true,
     cityLabelZoomBoost: 0.6,
-    maxVisibleMicroCities: 420,
+    maxVisibleMicroCities: 260,
   },
   ultra: {
     id: 'ultra',
     label: 'Ultra',
     shortLabel: 'Ultra',
-    description: 'Massima fedeltà cartografica: etichette città estese su ogni tile, illuminazione e rilievi.',
-    svgShapeRendering: 'geometricPrecision',
+    description: 'Massima fedeltà cartografica: alta densità di città reali, illuminazione e confini nitidi.',
+    svgShapeRendering: 'auto',
     showAmbientEffects: true,
     showShadows: true,
     cityLabelZoomBoost: 1.35,
-    maxVisibleMicroCities: 1200,
+    maxVisibleMicroCities: 520,
   },
 };
 
@@ -176,14 +176,16 @@ export function hydrateSavedCampaignState(parsed: unknown): CampaignState | null
   for (const prov of Object.values(state.provinces)) {
     if (!prov.regionId) prov.regionId = `${prov.originalSlug}__reg_0`;
     if (!prov.regionName) prov.regionName = prov.name.split(' (')[0];
-    if (!Array.isArray(prov.cities) || prov.cities.length === 0) {
-      prov.cities = [
-        {
-          name: prov.name.split(' (')[0],
-          isCapital: prov.isCapital,
-          vp: Math.max(1, prov.victoryPoints || (prov.isCapital ? 18 : 3)),
-        },
-      ];
+    if (!Array.isArray(prov.cities)) {
+      prov.cities = prov.isCapital
+        ? [
+            {
+              name: prov.name.split(' (')[0],
+              isCapital: true,
+              vp: Math.max(18, prov.victoryPoints || 18),
+            },
+          ]
+        : [];
     }
   }
 
